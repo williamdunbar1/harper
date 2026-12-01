@@ -1,0 +1,43 @@
+{
+  "manifest_version": 3,
+  "name": "Harper PT-BR (WASM)",
+  "version": "0.3.0",
+  "description": "Corretor ortográfico e gramatical offline em Rust + WebAssembly para português.",
+  "permissions": ["storage", "activeTab"],
+  "action": {
+    "default_title": "Harper PT-BR",
+    "default_popup": "popup.html"
+  },
+  "commands": {
+    "toggle-extension": {
+      "suggested_key": {
+        "default": "Alt+Shift+P",
+        "mac": "Alt+Shift+P"
+      },
+      "description": "Pausar ou reativar o Harper PT-BR neste site"
+    }
+  },
+  "content_security_policy": {
+    "extension_pages": "script-src 'self' 'wasm-unsafe-eval'"
+  },
+  "background": {
+    "service_worker": "background.js",
+    "type": "module"
+  },
+  "content_scripts": [
+    {
+      "matches": ["<all_urls>"],
+      "all_frames": true,
+      "match_about_blank": true,
+      "match_origin_as_fallback": true,
+      "js": ["content.js"],
+      "run_at": "document_idle"
+    }
+  ],
+  "web_accessible_resources": [
+    {
+      "resources": ["pkg/*", "data/pt_br.fst"],
+      "matches": ["<all_urls>"]
+    }
+  ]
+}
