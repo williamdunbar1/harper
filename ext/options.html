@@ -1,0 +1,821 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Harper PT-BR · Configurações</title>
+  <style>
+    :root {
+      --bg: #09090b;
+      --surface: #18181b;
+      --surface-2: #27272a;
+      --border: rgba(255, 255, 255, 0.08);
+      --border-strong: #3f3f46;
+      --text: #f4f4f5;
+      --muted: #a1a1aa;
+      --subtle: #71717a;
+      --green: #4ade80;
+      --green-soft: rgba(74, 222, 128, 0.14);
+      --green-border: rgba(74, 222, 128, 0.32);
+      --danger: #fda4af;
+      --danger-soft: rgba(253, 164, 175, 0.12);
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+
+    body {
+      background: var(--bg);
+      color: var(--text);
+      font: 13.5px/1.5 system-ui, -apple-system, sans-serif;
+      min-height: 100vh;
+    }
+
+    .layout {
+      max-width: 1040px;
+      margin: 0 auto;
+      padding: 28px 20px 48px;
+      display: grid;
+      grid-template-columns: 230px 1fr;
+      gap: 24px;
+      align-items: start;
+    }
+
+    .sidebar {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 14px;
+      position: sticky;
+      top: 24px;
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 4px 6px 12px;
+      margin-bottom: 10px;
+      border-bottom: 1px solid var(--border);
+    }
+
+    .brand-left {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-weight: 600;
+      font-size: 14px;
+    }
+
+    .dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: var(--green);
+      box-shadow: 0 0 10px rgba(74, 222, 128, 0.5);
+    }
+
+    .version {
+      font-size: 11px;
+      color: var(--muted);
+      background: var(--surface-2);
+      padding: 2px 7px;
+      border-radius: 999px;
+    }
+
+    .nav {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+
+    .nav-btn {
+      width: 100%;
+      text-align: left;
+      background: transparent;
+      border: 1px solid transparent;
+      color: var(--muted);
+      border-radius: 9px;
+      padding: 8px 10px;
+      font: inherit;
+      font-size: 13px;
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      transition: background 120ms ease, color 120ms ease;
+    }
+
+    .nav-btn:hover {
+      background: rgba(255, 255, 255, 0.04);
+      color: var(--text);
+    }
+
+    .nav-btn.active {
+      background: var(--surface-2);
+      color: var(--text);
+      font-weight: 500;
+      border-color: var(--border);
+    }
+
+    .nav-count {
+      font-size: 11px;
+      color: var(--muted);
+      background: rgba(255, 255, 255, 0.06);
+      padding: 1px 7px;
+      border-radius: 999px;
+    }
+
+    .content {
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+    }
+
+    .section {
+      display: none;
+      flex-direction: column;
+      gap: 16px;
+    }
+
+    .section.active {
+      display: flex;
+    }
+
+    .section-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+    }
+
+    .section-title {
+      font-size: 18px;
+      font-weight: 600;
+    }
+
+    .section-desc {
+      font-size: 12.5px;
+      color: var(--muted);
+      margin-top: 2px;
+    }
+
+    .toast {
+      font-size: 12px;
+      color: var(--green);
+      background: var(--green-soft);
+      border: 1px solid var(--green-border);
+      padding: 4px 11px;
+      border-radius: 999px;
+      opacity: 0;
+      transition: opacity 150ms ease;
+    }
+
+    .toast.visible { opacity: 1; }
+
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 16px;
+    }
+
+    .card-title {
+      font-size: 13.5px;
+      font-weight: 600;
+      margin-bottom: 4px;
+    }
+
+    .card-sub {
+      font-size: 12px;
+      color: var(--muted);
+      margin-bottom: 14px;
+    }
+
+    .setting-row {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 16px;
+      padding: 12px 0;
+      border-top: 1px solid var(--border);
+    }
+
+    .setting-row:first-of-type {
+      border-top: none;
+      padding-top: 2px;
+    }
+
+    .setting-row:last-of-type {
+      padding-bottom: 2px;
+    }
+
+    .setting-info strong {
+      display: block;
+      font-size: 13px;
+      font-weight: 500;
+    }
+
+    .setting-info span {
+      display: block;
+      font-size: 12px;
+      color: var(--muted);
+      margin-top: 2px;
+    }
+
+    .switch {
+      position: relative;
+      width: 38px;
+      height: 22px;
+      flex-shrink: 0;
+    }
+
+    .switch input {
+      opacity: 0;
+      width: 0;
+      height: 0;
+    }
+
+    .slider {
+      position: absolute;
+      inset: 0;
+      background: var(--surface-2);
+      border: 1px solid var(--border-strong);
+      border-radius: 999px;
+      cursor: pointer;
+      transition: background 150ms ease, border-color 150ms ease;
+    }
+
+    .slider::before {
+      content: "";
+      position: absolute;
+      width: 16px;
+      height: 16px;
+      left: 2px;
+      top: 2px;
+      background: #d4d4d8;
+      border-radius: 50%;
+      transition: transform 150ms ease, background 150ms ease;
+    }
+
+    .switch input:checked + .slider {
+      background: rgba(20, 83, 45, 0.85);
+      border-color: var(--green-border);
+    }
+
+    .switch input:checked + .slider::before {
+      transform: translateX(16px);
+      background: var(--green);
+    }
+
+    .segmented {
+      display: inline-grid;
+      grid-template-columns: 1fr 1fr;
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 9px;
+      padding: 3px;
+      gap: 4px;
+    }
+
+    .seg-btn {
+      background: transparent;
+      border: none;
+      color: var(--muted);
+      padding: 6px 12px;
+      border-radius: 6px;
+      font: inherit;
+      font-size: 12px;
+      cursor: pointer;
+    }
+
+    .seg-btn.active {
+      background: var(--surface-2);
+      color: var(--text);
+      font-weight: 500;
+    }
+
+    .input-row {
+      display: flex;
+      gap: 8px;
+      margin-bottom: 12px;
+    }
+
+    .input, .textarea {
+      width: 100%;
+      background: var(--bg);
+      border: 1px solid var(--border-strong);
+      border-radius: 8px;
+      color: var(--text);
+      padding: 8px 11px;
+      font: inherit;
+      font-size: 12.5px;
+      outline: none;
+      transition: border-color 120ms ease;
+    }
+
+    .input:focus, .textarea:focus {
+      border-color: var(--green);
+    }
+
+    .textarea {
+      min-height: 76px;
+      resize: vertical;
+    }
+
+    .btn {
+      background: var(--surface-2);
+      color: var(--text);
+      border: 1px solid var(--border-strong);
+      border-radius: 8px;
+      padding: 7px 13px;
+      font: inherit;
+      font-size: 12.5px;
+      font-weight: 500;
+      cursor: pointer;
+      white-space: nowrap;
+      transition: background 120ms ease, border-color 120ms ease;
+    }
+
+    .btn:hover { background: #3f3f46; }
+
+    .btn-primary {
+      background: rgba(20, 83, 45, 0.75);
+      color: #86efac;
+      border-color: var(--green-border);
+    }
+
+    .btn-primary:hover { background: #166534; }
+
+    .btn-danger {
+      background: var(--danger-soft);
+      color: var(--danger);
+      border-color: rgba(253, 164, 175, 0.28);
+    }
+
+    .btn-danger:hover { background: rgba(253, 164, 175, 0.22); }
+
+    .chip-grid {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 7px;
+    }
+
+    .chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      border-radius: 999px;
+      padding: 4px 10px;
+      font-size: 12px;
+    }
+
+    .chip button {
+      background: none;
+      border: none;
+      color: var(--muted);
+      cursor: pointer;
+      font-size: 14px;
+      line-height: 1;
+    }
+
+    .chip button:hover { color: var(--danger); }
+
+    .list-table {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      max-height: 320px;
+      overflow-y: auto;
+    }
+
+    .list-row {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 9px;
+      padding: 8px 12px;
+      font-size: 12.5px;
+    }
+
+    .list-row-main {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      min-width: 0;
+    }
+
+    .tag {
+      background: var(--surface-2);
+      color: var(--green);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 1px 7px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 11.5px;
+      flex-shrink: 0;
+    }
+
+    .muted-val {
+      color: var(--muted);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .stats-grid {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 12px;
+    }
+
+    .stat-box {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 14px 16px;
+    }
+
+    .stat-num {
+      font-size: 22px;
+      font-weight: 600;
+      color: var(--green);
+    }
+
+    .stat-label {
+      font-size: 12px;
+      color: var(--muted);
+      margin-top: 2px;
+    }
+
+    .two-col {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 16px;
+    }
+
+    .lint-preview {
+      margin-top: 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    .lint-item {
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 8px 10px;
+      font-size: 12px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .empty {
+      font-size: 12px;
+      color: var(--subtle);
+      font-style: italic;
+      padding: 6px 0;
+    }
+
+    kbd {
+      background: var(--surface-2);
+      border: 1px solid var(--border-strong);
+      border-radius: 5px;
+      padding: 1px 6px;
+      font-size: 11px;
+      color: var(--text);
+    }
+
+    @media (max-width: 780px) {
+      .layout { grid-template-columns: 1fr; }
+      .sidebar { position: static; }
+      .nav { flex-direction: row; flex-wrap: wrap; }
+      .nav-btn { width: auto; }
+      .stats-grid, .two-col { grid-template-columns: 1fr; }
+    }
+  </style>
+</head>
+<body>
+  <div class="layout">
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-left">
+          <span class="dot"></span>
+          <span>Harper PT-BR</span>
+        </div>
+        <span class="version">v0.3</span>
+      </div>
+      <nav class="nav">
+        <button class="nav-btn active" data-tab="general">Geral & Motor</button>
+        <button class="nav-btn" data-tab="sites">
+          <span>Sites</span>
+          <span id="navSitesCount" class="nav-count">0</span>
+        </button>
+        <button class="nav-btn" data-tab="shortcuts">
+          <span>Atalhos & Gírias</span>
+          <span id="navShortcutsCount" class="nav-count">0</span>
+        </button>
+        <button class="nav-btn" data-tab="cache">
+          <span>Cache & Ignoradas</span>
+          <span id="navCacheCount" class="nav-count">0</span>
+        </button>
+        <button class="nav-btn" data-tab="backup">Backup</button>
+        <button class="nav-btn" data-tab="ai">
+          <span>IA (2ª Camada)</span>
+          <span id="navAiStatus" class="nav-count">OFF</span>
+        </button>
+      </nav>
+    </aside>
+
+    <main class="content">
+      <div class="section-header">
+        <div>
+          <h1 id="pageTitle" class="section-title">Geral & Motor</h1>
+          <p id="pageDesc" class="section-desc">Comportamento da correção em tempo real, pontuação e diagnóstico do WASM.</p>
+        </div>
+        <span id="saveToast" class="toast">Salvo</span>
+      </div>
+
+      <!-- ABA 1: GERAL & MOTOR -->
+      <section id="tab-general" class="section active">
+        <div class="card">
+          <div class="card-title">Automação de digitação</div>
+          <div class="card-sub">Alterações aplicadas imediatamente em todas as abas abertas.</div>
+
+          <div class="setting-row">
+            <div class="setting-info">
+              <strong>Corrigir ao apertar espaço</strong>
+              <span>Substitui acentos e erros simples de 1 letra automaticamente mantendo o cursor no lugar.</span>
+            </div>
+            <label class="switch">
+              <input id="optAutoCorrect" type="checkbox" />
+              <span class="slider"></span>
+            </label>
+          </div>
+
+          <div class="setting-row">
+            <div class="setting-info">
+              <strong>Pontuação automática (ponto e vírgula)</strong>
+              <span>Converte espaço duplo em ponto final, capitaliza início de frase e insere vírgulas em saudações e conjunções.</span>
+            </div>
+            <label class="switch">
+              <input id="optAutoPunctuation" type="checkbox" />
+              <span class="slider"></span>
+            </label>
+          </div>
+
+          <div class="setting-row">
+            <div class="setting-info">
+              <strong>Expandir gírias de chat</strong>
+              <span>Converte abreviações como <code>vc</code>, <code>tb</code>, <code>fds</code>, <code>qnd</code> e <code>pq</code> ao apertar espaço.</span>
+            </div>
+            <label class="switch">
+              <input id="optExpandSlang" type="checkbox" />
+              <span class="slider"></span>
+            </label>
+          </div>
+
+          <div class="setting-row">
+            <div class="setting-info">
+              <strong>Pausar automaticamente em inglês</strong>
+              <span>Evita interferir quando a frase detectada está escrita em inglês.</span>
+            </div>
+            <label class="switch">
+              <input id="optSkipEnglish" type="checkbox" />
+              <span class="slider"></span>
+            </label>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-title">Atalhos de teclado</div>
+          <div class="card-sub">Comandos rápidos disponíveis durante a digitação.</div>
+          <div class="setting-row">
+            <div class="setting-info"><strong>Pausar ou ativar no site atual</strong></div>
+            <kbd>Alt + Shift + P</kbd>
+          </div>
+          <div class="setting-row">
+            <div class="setting-info"><strong>Aplicar sugestões do painel</strong></div>
+            <kbd>Alt + Enter</kbd>
+          </div>
+          <div class="setting-row">
+            <div class="setting-info"><strong>Desfazer última autocorreção e ignorar na sessão</strong></div>
+            <kbd>Ctrl + Z</kbd>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-title">Diagnóstico do motor WASM</div>
+          <div class="card-sub">Teste uma frase para inspecionar a latência do Rust/WASM e a priorização do seu cache pessoal.</div>
+          <textarea id="testerInput" class="textarea" placeholder="Digite aqui para testar o motor (ex.: Ola tudo bem, eu queria ir mas nao deu)..."></textarea>
+          <div id="testerMeta" class="section-desc" style="margin-top:8px;">Aguardando texto...</div>
+          <div id="testerResults" class="lint-preview"></div>
+        </div>
+      </section>
+
+      <!-- ABA 2: SITES -->
+      <section id="tab-sites" class="section">
+        <div class="card">
+          <div class="card-title">Modo de ativação global</div>
+          <div class="card-sub">Escolha se a extensão funciona por padrão em toda a web ou apenas nos domínios autorizados.</div>
+          <div class="segmented">
+            <button id="optModeAll" class="seg-btn active" type="button">Todos os sites (exceto bloqueados)</button>
+            <button id="optModeOnly" class="seg-btn" type="button">Só sites escolhidos</button>
+          </div>
+        </div>
+
+        <div class="card">
+          <div id="sitesCardTitle" class="card-title">Sites bloqueados</div>
+          <div id="sitesCardSub" class="card-sub">A extensão fica desativada nestes domínios.</div>
+          <div class="input-row">
+            <input id="siteDomainInput" class="input" type="text" placeholder="Ex.: github.com ou web.whatsapp.com" />
+            <button id="addSiteBtn" class="btn btn-primary" type="button">Adicionar</button>
+          </div>
+          <div id="sitesChipGrid" class="chip-grid"></div>
+        </div>
+      </section>
+
+      <!-- ABA 3: ATALHOS & GÍRIAS -->
+      <section id="tab-shortcuts" class="section">
+        <div class="card">
+          <div class="card-title">Atalhos personalizados</div>
+          <div class="card-sub">Digite o gatilho seguido de espaço em qualquer chat para expandir o texto completo.</div>
+          <div style="display:grid;grid-template-columns:160px 1fr;gap:8px;margin-bottom:8px;">
+            <input id="newShortcutKey" class="input" type="text" placeholder="Gatilho (ex.: /pix)" />
+            <input id="newShortcutVal" class="input" type="text" placeholder="Texto expandido..." />
+          </div>
+          <div style="display:flex;justify-content:flex-end;margin-bottom:14px;">
+            <button id="saveShortcutBtn" class="btn btn-primary" type="button">Salvar atalho</button>
+          </div>
+          <div id="shortcutsTable" class="list-table"></div>
+        </div>
+
+        <div class="card">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;">
+            <div class="card-title">Gírias de chat</div>
+            <button id="resetSlangBtn" class="btn" type="button" style="padding:4px 9px;font-size:11.5px;">Restaurar padrão</button>
+          </div>
+          <div class="card-sub">Ativas quando a opção "Expandir gírias de chat" está habilitada. Adicione novas ou remova as que não usa.</div>
+          <div style="display:grid;grid-template-columns:150px 1fr auto;gap:8px;margin-bottom:14px;">
+            <input id="newSlangKey" class="input" type="text" placeholder="Gíria (ex.: dms)" />
+            <input id="newSlangVal" class="input" type="text" placeholder="Expansão (ex.: demais)" />
+            <button id="addSlangBtn" class="btn btn-primary" type="button">Adicionar</button>
+          </div>
+          <div id="slangGrid" class="chip-grid"></div>
+        </div>
+      </section>
+
+      <!-- ABA 4: CACHE & IGNORADAS -->
+      <section id="tab-cache" class="section">
+        <div class="stats-grid">
+          <div class="stat-box">
+            <div id="statWords" class="stat-num">0</div>
+            <div class="stat-label">Palavras no vocabulário</div>
+          </div>
+          <div class="stat-box">
+            <div id="statTypos" class="stat-num">0</div>
+            <div class="stat-label">Correções aprendidas</div>
+          </div>
+          <div class="stat-box">
+            <div id="statIgnored" class="stat-num">0</div>
+            <div class="stat-label">Palavras ignoradas</div>
+          </div>
+        </div>
+
+        <div class="two-col">
+          <div class="card">
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;">
+              <div class="card-title">Correções aprendidas</div>
+              <button id="wipeCacheBtn" class="btn btn-danger" type="button" style="padding:4px 9px;font-size:11.5px;">Zerar cache</button>
+            </div>
+            <div class="card-sub">Pares gravados quando você clica em uma sugestão. Remova itens individuais se necessário.</div>
+            <div id="learnedTyposList" class="list-table"></div>
+          </div>
+
+          <div class="card">
+            <div class="card-title">Palavras mais digitadas</div>
+            <div class="card-sub">Palavras que recebem prioridade máxima no ranqueamento.</div>
+            <div id="topWordsList" class="list-table"></div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-title">Palavras ignoradas</div>
+          <div class="card-sub">O corretor nunca sinaliza estas palavras como erro ortográfico.</div>
+          <div class="input-row">
+            <input id="newIgnoredInput" class="input" type="text" placeholder="Adicionar palavra ou nome próprio..." />
+            <button id="addIgnoredBtn" class="btn btn-primary" type="button">Ignorar palavra</button>
+          </div>
+          <div id="ignoredChipsGrid" class="chip-grid"></div>
+        </div>
+      </section>
+
+      <!-- ABA IA -->
+      <section id="tab-ai" class="section">
+        <div class="card">
+          <div class="card-title">Camada de revisão por IA</div>
+          <div class="card-sub">Atua em paralelo ao WASM para concordância, crase e fluidez. Acione com <kbd>Alt + I</kbd> ou pelo botão no painel.</div>
+
+          <div class="setting-row">
+            <div class="setting-info">
+              <strong>Ativar camada de IA</strong>
+              <span>Habilita a revisão contextual usando o provedor e modelo configurados abaixo.</span>
+            </div>
+            <label class="switch">
+              <input id="optAiEnabled" type="checkbox" />
+              <span class="slider"></span>
+            </label>
+          </div>
+
+          <div class="setting-row">
+            <div class="setting-info">
+              <strong>Revisar automaticamente após pausa (1,5s)</strong>
+              <span>Envia frases com 3+ palavras automaticamente quando você parar de digitar. Desligado = apenas sob demanda (<kbd>Alt + I</kbd>).</span>
+            </div>
+            <label class="switch">
+              <input id="optAiAutoPause" type="checkbox" />
+              <span class="slider"></span>
+            </label>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-title">Provedor e credenciais</div>
+          <div class="card-sub">A chave fica salva apenas localmente no navegador e não é incluída no arquivo de backup.</div>
+
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:10px;">
+            <div>
+              <div class="section-desc" style="margin-bottom:4px;">Provedor</div>
+              <select id="optAiProvider" class="input">
+                <option value="groq">Groq (ultra rápido)</option>
+                <option value="gemini">Google Gemini</option>
+                <option value="openai">OpenAI</option>
+                <option value="openrouter">OpenRouter</option>
+                <option value="ollama">Ollama (Local)</option>
+                <option value="custom">Personalizado (OpenAI-compat)</option>
+              </select>
+            </div>
+            <div>
+              <div>
+              <div class="section-desc" style="margin-bottom:4px;">Modelo</div>
+              <div style="display:flex;gap:6px;">
+                <input id="optAiModel" class="input" type="text" placeholder="Ex.: llama-3.1-8b-instant" />
+                <button id="fetchModelsBtn" class="btn" type="button" title="Buscar modelos disponíveis na sua chave">Listar</button>
+              </div>
+              <select id="aiModelsPicker" class="input" style="display:none;margin-top:6px;"></select>
+            </div>
+            </div>
+          </div>
+
+          <div style="margin-bottom:10px;">
+            <div class="section-desc" style="margin-bottom:4px;">API Key <span id="aiKeyHint" style="color:#71717a;"></span></div>
+            <div style="display:flex;gap:8px;">
+              <input id="optAiKey" class="input" type="password" autocomplete="off" placeholder="Cole sua chave de API aqui..." />
+              <button id="toggleAiKeyBtn" class="btn" type="button">Mostrar</button>
+            </div>
+          </div>
+
+          <div style="margin-bottom:14px;">
+            <div class="section-desc" style="margin-bottom:4px;">Endpoint (Chat Completions)</div>
+            <input id="optAiBaseUrl" class="input" type="text" placeholder="https://..." />
+          </div>
+
+          <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+            <button id="saveAiBtn" class="btn btn-primary" type="button">Salvar configuração de IA</button>
+            <button id="testAiBtn" class="btn" type="button">Testar conexão</button>
+            <span id="aiTestStatus" class="section-desc" style="margin:0;"></span>
+          </div>
+        </div>
+      </section>
+
+      <!-- ABA 5: BACKUP -->
+      <section id="tab-backup" class="section">
+        <div class="card">
+          <div class="card-title">Exportar e importar dados</div>
+          <div class="card-sub">Salva suas configurações, lista de sites, atalhos, palavras ignoradas e todo o cache de aprendizado em um arquivo JSON.</div>
+          <div style="display:flex;flex-wrap:wrap;gap:10px;">
+            <button id="optExportBtn" class="btn btn-primary" type="button">Baixar backup (.json)</button>
+            <button id="optImportBtn" class="btn" type="button">Restaurar backup (.json)</button>
+            <input id="optImportFile" type="file" accept="application/json" hidden />
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-title">Restaurar padrões</div>
+          <div class="card-sub">Volta todas as opções e atalhos ao estado original (não apaga o cache aprendido a menos que você zere na aba Cache).</div>
+          <button id="resetSettingsBtn" class="btn btn-danger" type="button">Restaurar configurações padrão</button>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <script src="options.js"></script>
+</body>
+</html>

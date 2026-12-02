@@ -1,0 +1,732 @@
+const BUILTIN_SLANG = {
+  vc: 'você', vcs: 'vocês', tb: 'também', tbm: 'também', fds: 'fim de semana',
+  qnd: 'quando', pq: 'porque', blz: 'beleza', msg: 'mensagem', flw: 'falou',
+  vlw: 'valeu', pfv: 'por favor', cmg: 'comigo', ctg: 'contigo', obg: 'obrigado',
+  hj: 'hoje', td: 'tudo', mto: 'muito', mts: 'muitos', mtas: 'muitas',
+};
+const AI_PROVIDERS = {
+  groq: {
+    url: 'https://api.groq.com/openai/v1/chat/completions',
+    model: 'llama-3.3-70b-versatile',
+    needsKey: true,
+  },
+  gemini: {
+    url: 'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions',
+    model: 'gemini-2.5-flash',
+    needsKey: true,
+  },
+  openai: {
+    url: 'https://api.openai.com/v1/chat/completions',
+    model: 'gpt-4o-mini',
+    needsKey: true,
+  },
+  openrouter: {
+    url: 'https://openrouter.ai/api/v1/chat/completions',
+    model: 'google/gemini-2.5-flash',
+    needsKey: true,
+  },
+  ollama: {
+    url: 'http://localhost:11434/v1/chat/completions',
+    model: 'qwen2.5:7b',
+    needsKey: false,
+  },
+  custom: {
+    url: '',
+    model: '',
+    needsKey: false,
+  },
+};
+
+const DEFAULT_SETTINGS = {
+  mode: 'all',
+  autoCorrect: true,
+  autoPunctuation: true,
+  expandSlang: true,
+  skipEnglish: true,
+  disabledSites: [],
+  enabledSites: [],
+  shortcuts: {
+    '/pix': 'Chave Pix: ',
+  },
+  slang: { ...BUILTIN_SLANG },
+  ai: {
+    enabled: false,
+    autoAfterPause: false,
+    provider: 'groq',
+    model: 'llama-3.3-70b-versatile',
+    apiKey: '',
+    baseUrl: 'https://api.groq.com/openai/v1/chat/completions',
+  },
+};
+
+const TAB_META = {
+  general: {
+    title: 'Geral & Motor',
+    desc: 'Comportamento da correção em tempo real, pontuação e diagnóstico do WASM.',
+  },
+  sites: {
+    title: 'Sites & Domínios',
+    desc: 'Controle em quais endereços a extensão deve atuar ou ficar pausada.',
+  },
+  shortcuts: {
+    title: 'Atalhos & Gírias',
+    desc: 'Expansões rápidas de texto e abreviações automáticas.',
+  },
+  cache: {
+    title: 'Cache & Ignoradas',
+    desc: 'Vocabulário aprendido com o seu uso e lista de exceções.',
+  },
+  backup: {
+    title: 'Backup & Restauração',
+    desc: 'Exporte, importe ou redefina os dados locais da extensão.',
+  },
+  ai: {
+    title: 'IA (2ª Camada)',
+    desc: 'Revisão contextual opcional via API externa ou modelo local.',
+  },
+};
+
+function mergeSettings(raw) {
+  return {
+    ...DEFAULT_SETTINGS,
+    ...(raw || {}),
+    disabledSites: Array.isArray(raw?.disabledSites) ? [...raw.disabledSites] : [],
+    enabledSites: Array.isArray(raw?.enabledSites) ? [...raw.enabledSites] : [],
+    shortcuts: raw?.shortcuts ? { ...raw.shortcuts } : { ...DEFAULT_SETTINGS.shortcuts },
+    slang: raw?.slang ? { ...raw.slang } : { ...BUILTIN_SLANG },
+    ai: { ...DEFAULT_SETTINGS.ai, ...(raw?.ai || {}) },
+  };
+}
+
+let settings = mergeSettings();
+let ignoredWords = [];
+let userCache = { wordFreq: {}, typoFreq: {} };
+let toastTimer = null;
+let testTimer = null;
+
+const saveToast = document.getElementById('saveToast');
+const pageTitle = document.getElementById('pageTitle');
+const pageDesc = document.getElementById('pageDesc');
+
+function showToast(msg = 'Salvo') {
+  if (!saveToast) return;
+  saveToast.textContent = msg;
+  saveToast.classList.add('visible');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => saveToast.classList.remove('visible'), 1500);
+}
+
+function saveSettings(msg = 'Salvo') {
+  chrome.storage.local.set({ harperSettings: settings }, () => showToast(msg));
+}
+
+function saveCache(msg = 'Cache atualizado') {
+  chrome.storage.local.set({ harperUserCache: userCache }, () => showToast(msg));
+}
+
+function sanitizeDomain(raw) {
+  let val = String(raw || '').trim().toLowerCase();
+  if (!val) return '';
+  val = val.replace(/^https?:\/\//, '').split('/')[0].split('?')[0].split(':')[0].trim();
+  return /^[a-z0-9.-]+\.[a-z]{2,}$/.test(val) ? val : '';
+}
+
+document.querySelectorAll('.nav-btn').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    const tab = btn.dataset.tab;
+    document.querySelectorAll('.nav-btn').forEach((b) => b.classList.toggle('active', b === btn));
+    document.querySelectorAll('.section').forEach((sec) => {
+      sec.classList.toggle('active', sec.id === `tab-${tab}`);
+    });
+    if (TAB_META[tab]) {
+      pageTitle.textContent = TAB_META[tab].title;
+      pageDesc.textContent = TAB_META[tab].desc;
+    }
+  });
+});
+
+function renderAll() {
+  // Toggles gerais
+  document.getElementById('optAutoCorrect').checked = Boolean(settings.autoCorrect);
+  document.getElementById('optAutoPunctuation').checked = Boolean(settings.autoPunctuation);
+  document.getElementById('optExpandSlang').checked = Boolean(settings.expandSlang);
+  document.getElementById('optSkipEnglish').checked = Boolean(settings.skipEnglish);
+
+  // Sites
+  const isOnly = settings.mode === 'only';
+  document.getElementById('optModeAll').classList.toggle('active', !isOnly);
+  document.getElementById('optModeOnly').classList.toggle('active', isOnly);
+  document.getElementById('sitesCardTitle').textContent = isOnly ? 'Sites permitidos' : 'Sites bloqueados';
+  document.getElementById('sitesCardSub').textContent = isOnly
+    ? 'A extensão fica ativa somente nestes domínios.'
+    : 'A extensão fica desativada nestes domínios.';
+
+  const activeList = isOnly ? settings.enabledSites : settings.disabledSites;
+  document.getElementById('navSitesCount').textContent = activeList.length;
+
+  const sitesGrid = document.getElementById('sitesChipGrid');
+  sitesGrid.textContent = '';
+  if (activeList.length === 0) {
+    const empty = document.createElement('div');
+    empty.className = 'empty';
+    empty.textContent = isOnly ? 'Nenhum site autorizado ainda.' : 'Nenhum site bloqueado.';
+    sitesGrid.appendChild(empty);
+  } else {
+    for (const host of activeList) {
+      const chip = document.createElement('span');
+      chip.className = 'chip';
+      const label = document.createElement('span');
+      label.textContent = host;
+      const rm = document.createElement('button');
+      rm.type = 'button';
+      rm.textContent = '×';
+      rm.addEventListener('click', () => {
+        if (isOnly) {
+          settings.enabledSites = settings.enabledSites.filter((h) => h !== host);
+        } else {
+          settings.disabledSites = settings.disabledSites.filter((h) => h !== host);
+        }
+        saveSettings('Site removido');
+        renderAll();
+      });
+      chip.append(label, rm);
+      sitesGrid.appendChild(chip);
+
+    }
+  }
+
+  // Atalhos
+  const shortcutEntries = Object.entries(settings.shortcuts || {});
+  document.getElementById('navShortcutsCount').textContent = shortcutEntries.length;
+
+  const shortcutsTable = document.getElementById('shortcutsTable');
+  shortcutsTable.textContent = '';
+  if (shortcutEntries.length === 0) {
+    const empty = document.createElement('div');
+    empty.className = 'empty';
+    empty.textContent = 'Nenhum atalho personalizado cadastrado.';
+    shortcutsTable.appendChild(empty);
+  } else {
+    for (const [key, val] of shortcutEntries) {
+      const row = document.createElement('div');
+      row.className = 'list-row';
+
+      const main = document.createElement('div');
+      main.className = 'list-row-main';
+
+      const tag = document.createElement('span');
+      tag.className = 'tag';
+      tag.textContent = key;
+
+      const text = document.createElement('span');
+      text.className = 'muted-val';
+      text.textContent = val;
+
+      main.append(tag, text);
+
+      const delBtn = document.createElement('button');
+      delBtn.className = 'btn btn-danger';
+      delBtn.type = 'button';
+      delBtn.style.padding = '3px 8px';
+      delBtn.style.fontSize = '11.5px';
+      delBtn.textContent = 'Remover';
+      delBtn.addEventListener('click', () => {
+        const next = { ...settings.shortcuts };
+        delete next[key];
+        settings.shortcuts = next;
+        saveSettings('Atalho removido');
+        renderAll();
+      });
+
+      row.append(main, delBtn);
+      shortcutsTable.appendChild(row);
+    }
+  }
+
+  // Gírias (nativas + personalizadas)
+  const slangMap = settings.slang || { ...BUILTIN_SLANG };
+  const slangGrid = document.getElementById('slangGrid');
+  slangGrid.textContent = '';
+  const slangEntries = Object.entries(slangMap);
+
+  if (slangEntries.length === 0) {
+    const empty = document.createElement('div');
+    empty.className = 'empty';
+    empty.textContent = 'Nenhuma gíria cadastrada.';
+    slangGrid.appendChild(empty);
+  } else {
+    for (const [k, v] of slangEntries) {
+      const chip = document.createElement('span');
+      chip.className = 'chip';
+
+      const keyEl = document.createElement('strong');
+      keyEl.style.color = '#4ade80';
+      keyEl.textContent = k;
+
+      const arrow = document.createTextNode(` → ${v}`);
+
+      const rm = document.createElement('button');
+      rm.type = 'button';
+      rm.textContent = '×';
+      rm.title = 'Remover gíria';
+      rm.addEventListener('click', () => {
+        const next = { ...(settings.slang || BUILTIN_SLANG) };
+        delete next[k];
+        settings.slang = next;
+        saveSettings('Gíria removida');
+        renderAll();
+      });
+
+      chip.append(keyEl, arrow, rm);
+      slangGrid.appendChild(chip);
+    }
+  }
+
+  // Cache & Ignoradas
+  const wordEntries = Object.entries(userCache.wordFreq || {}).sort((a, b) => b[1] - a[1]);
+  const typoPairs = [];
+  for (const [orig, map] of Object.entries(userCache.typoFreq || {})) {
+    for (const [corr, count] of Object.entries(map || {})) {
+      if (count > 0) typoPairs.push({ orig, corr, count });
+    }
+  }
+  typoPairs.sort((a, b) => b.count - a.count);
+
+  document.getElementById('statWords').textContent = wordEntries.length;
+  document.getElementById('statTypos').textContent = typoPairs.length;
+  document.getElementById('statIgnored').textContent = ignoredWords.length;
+  document.getElementById('navCacheCount').textContent = typoPairs.length + ignoredWords.length;
+
+  const typosList = document.getElementById('learnedTyposList');
+  typosList.textContent = '';
+  if (typoPairs.length === 0) {
+    const empty = document.createElement('div');
+    empty.className = 'empty';
+    empty.textContent = 'Nenhuma correção aprendida ainda.';
+    typosList.appendChild(empty);
+  } else {
+    for (const item of typoPairs.slice(0, 60)) {
+      const row = document.createElement('div');
+      row.className = 'list-row';
+
+      const main = document.createElement('div');
+      main.className = 'list-row-main';
+      main.innerHTML = `<span>${item.orig}</span> <span style="color:#71717a;">→</span> <strong style="color:#4ade80;">${item.corr}</strong> <span class="tag">${item.count}×</span>`;
+
+      const rm = document.createElement('button');
+      rm.className = 'btn';
+      rm.type = 'button';
+      rm.style.padding = '2px 8px';
+      rm.style.fontSize = '11px';
+      rm.textContent = '×';
+      rm.title = 'Esquecer este par';
+      rm.addEventListener('click', () => {
+        if (userCache.typoFreq[item.orig]) {
+          delete userCache.typoFreq[item.orig][item.corr];
+          if (Object.keys(userCache.typoFreq[item.orig]).length === 0) {
+            delete userCache.typoFreq[item.orig];
+          }
+          saveCache('Par removido');
+          renderAll();
+        }
+      });
+
+      row.append(main, rm);
+      typosList.appendChild(row);
+    }
+  }
+
+  const topWordsList = document.getElementById('topWordsList');
+  topWordsList.textContent = '';
+  if (wordEntries.length === 0) {
+    const empty = document.createElement('div');
+    empty.className = 'empty';
+    empty.textContent = 'Nenhuma palavra registrada ainda.';
+    topWordsList.appendChild(empty);
+  } else {
+    for (const [word, count] of wordEntries.slice(0, 50)) {
+      const row = document.createElement('div');
+      row.className = 'list-row';
+
+      const main = document.createElement('div');
+      main.className = 'list-row-main';
+      main.innerHTML = `<span>${word}</span> <span class="tag">${count}×</span>`;
+
+      const rm = document.createElement('button');
+      rm.className = 'btn';
+      rm.type = 'button';
+      rm.style.padding = '2px 8px';
+      rm.style.fontSize = '11px';
+      rm.textContent = '×';
+      rm.addEventListener('click', () => {
+        delete userCache.wordFreq[word];
+        saveCache('Palavra removida');
+        renderAll();
+      });
+
+      row.append(main, rm);
+      topWordsList.appendChild(row);
+    }
+  }
+
+  const ignoredGrid = document.getElementById('ignoredChipsGrid');
+  ignoredGrid.textContent = '';
+  if (ignoredWords.length === 0) {
+    const empty = document.createElement('div');
+    empty.className = 'empty';
+    empty.textContent = 'Nenhuma palavra ignorada.';
+    ignoredGrid.appendChild(empty);
+  } else {
+    for (const word of ignoredWords) {
+      const chip = document.createElement('span');
+      chip.className = 'chip';
+      const label = document.createElement('span');
+      label.textContent = word;
+      const rm = document.createElement('button');
+      rm.type = 'button';
+      rm.textContent = '×';
+      rm.addEventListener('click', () => {
+        ignoredWords = ignoredWords.filter((w) => w !== word);
+        chrome.storage.local.set({ ignoredWords }, () => showToast('Removida'));
+        renderAll();
+      });
+      chip.append(label, rm);
+      ignoredGrid.appendChild(chip);
+    }
+  }
+
+  // IA (2ª Camada)
+  const ai = settings.ai || DEFAULT_SETTINGS.ai;
+  document.getElementById('optAiEnabled').checked = Boolean(ai.enabled);
+  document.getElementById('optAiAutoPause').checked = Boolean(ai.autoAfterPause);
+  document.getElementById('optAiProvider').value = ai.provider || 'groq';
+  document.getElementById('optAiModel').value = ai.model || '';
+  document.getElementById('optAiKey').value = ai.apiKey || '';
+  document.getElementById('optAiBaseUrl').value = ai.baseUrl || '';
+  document.getElementById('aiKeyHint').textContent = ai.provider === 'ollama' ? '(opcional no Ollama local)' : '';
+  const navAi = document.getElementById('navAiStatus');
+  if (navAi) {
+    navAi.textContent = ai.enabled ? 'ON' : 'OFF';
+    navAi.style.color = ai.enabled ? '#4ade80' : '';
+  }
+}
+
+// Eventos dos toggles gerais
+[
+  ['optAutoCorrect', 'autoCorrect'],
+  ['optAutoPunctuation', 'autoPunctuation'],
+  ['optExpandSlang', 'expandSlang'],
+  ['optSkipEnglish', 'skipEnglish'],
+].forEach(([id, key]) => {
+  document.getElementById(id)?.addEventListener('change', (e) => {
+    settings[key] = e.target.checked;
+    saveSettings();
+  });
+});
+
+// Eventos dos sites
+document.getElementById('optModeAll')?.addEventListener('click', () => {
+  settings.mode = 'all';
+  saveSettings();
+  renderAll();
+});
+
+document.getElementById('optModeOnly')?.addEventListener('click', () => {
+  settings.mode = 'only';
+  saveSettings();
+  renderAll();
+});
+
+document.getElementById('addSiteBtn')?.addEventListener('click', () => {
+  const input = document.getElementById('siteDomainInput');
+  const host = sanitizeDomain(input.value);
+  if (!host) {
+    showToast('Domínio inválido');
+    return;
+  }
+  if (settings.mode === 'only') {
+    if (!settings.enabledSites.includes(host)) settings.enabledSites.push(host);
+  } else {
+    if (!settings.disabledSites.includes(host)) settings.disabledSites.push(host);
+  }
+  input.value = '';
+  saveSettings('Site adicionado');
+  renderAll();
+});
+
+// Eventos dos atalhos
+document.getElementById('saveShortcutBtn')?.addEventListener('click', () => {
+  const keyEl = document.getElementById('newShortcutKey');
+  const valEl = document.getElementById('newShortcutVal');
+  const key = keyEl.value.trim().toLowerCase();
+  const val = valEl.value;
+  if (!key || !val) return;
+  settings.shortcuts = { ...(settings.shortcuts || {}), [key]: val };
+  keyEl.value = '';
+  valEl.value = '';
+  saveSettings('Atalho salvo');
+  renderAll();
+});
+
+// Eventos das gírias
+function addNewSlang() {
+  const keyEl = document.getElementById('newSlangKey');
+  const valEl = document.getElementById('newSlangVal');
+  if (!keyEl || !valEl) return;
+
+  const key = keyEl.value.trim().toLowerCase().replace(/\s+/g, '');
+  const val = valEl.value.trim();
+  if (!key || !val) {
+    showToast('Preencha a gíria e a expansão');
+    return;
+  }
+
+  settings.slang = { ...(settings.slang || BUILTIN_SLANG), [key]: val };
+  keyEl.value = '';
+  valEl.value = '';
+  keyEl.focus();
+  saveSettings('Gíria adicionada');
+  renderAll();
+}
+
+document.getElementById('addSlangBtn')?.addEventListener('click', addNewSlang);
+document.getElementById('newSlangKey')?.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter') document.getElementById('newSlangVal')?.focus();
+});
+document.getElementById('newSlangVal')?.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter') addNewSlang();
+});
+
+document.getElementById('resetSlangBtn')?.addEventListener('click', () => {
+  settings.slang = { ...BUILTIN_SLANG };
+  saveSettings('Gírias padrão restauradas');
+  renderAll();
+});
+
+// Eventos do cache e ignoradas
+document.getElementById('wipeCacheBtn')?.addEventListener('click', () => {
+  if (!confirm('Zerar todo o vocabulário e as correções aprendidas?')) return;
+  chrome.runtime.sendMessage({ type: 'CLEAR_USER_CACHE' }, () => {
+    userCache = { wordFreq: {}, typoFreq: {} };
+    showToast('Cache zerado');
+    renderAll();
+  });
+});
+
+// Eventos da IA
+document.getElementById('optAiEnabled')?.addEventListener('change', (e) => {
+  settings.ai = { ...(settings.ai || DEFAULT_SETTINGS.ai), enabled: e.target.checked };
+  saveSettings(e.target.checked ? 'IA ativada' : 'IA desativada');
+  renderAll();
+});
+
+document.getElementById('optAiAutoPause')?.addEventListener('change', (e) => {
+  settings.ai = { ...(settings.ai || DEFAULT_SETTINGS.ai), autoAfterPause: e.target.checked };
+  saveSettings();
+});
+
+document.getElementById('optAiProvider')?.addEventListener('change', (e) => {
+  const provider = e.target.value;
+  const preset = AI_PROVIDERS[provider] || AI_PROVIDERS.custom;
+  document.getElementById('optAiModel').value = preset.model;
+  document.getElementById('optAiBaseUrl').value = preset.url;
+  document.getElementById('aiKeyHint').textContent = provider === 'ollama' ? '(opcional no Ollama local)' : '';
+});
+
+document.getElementById('toggleAiKeyBtn')?.addEventListener('click', (e) => {
+  const input = document.getElementById('optAiKey');
+  const hidden = input.type === 'password';
+  input.type = hidden ? 'text' : 'password';
+  e.target.textContent = hidden ? 'Ocultar' : 'Mostrar';
+});
+
+function readAiForm() {
+  return {
+    ...(settings.ai || DEFAULT_SETTINGS.ai),
+    enabled: document.getElementById('optAiEnabled').checked,
+    autoAfterPause: document.getElementById('optAiAutoPause').checked,
+    provider: document.getElementById('optAiProvider').value,
+    model: document.getElementById('optAiModel').value.trim(),
+    apiKey: document.getElementById('optAiKey').value.trim(),
+    baseUrl: document.getElementById('optAiBaseUrl').value.trim(),
+  };
+}
+
+document.getElementById('saveAiBtn')?.addEventListener('click', () => {
+  settings.ai = readAiForm();
+  saveSettings('Configuração de IA salva');
+  renderAll();
+});
+
+document.getElementById('testAiBtn')?.addEventListener('click', () => {
+  const statusEl = document.getElementById('aiTestStatus');
+  const aiConfig = readAiForm();
+  statusEl.style.color = '#a1a1aa';
+  statusEl.textContent = 'Testando modelo...';
+
+  chrome.runtime.sendMessage({ type: 'AI_TEST', aiConfig }, (res) => {
+    if (chrome.runtime.lastError || !res?.ok) {
+      statusEl.style.color = '#fda4af';
+      statusEl.textContent = `Erro: ${res?.error || chrome.runtime.lastError?.message || 'falha na requisição'}`;
+      return;
+    }
+    statusEl.style.color = '#4ade80';
+    statusEl.textContent = `Conectado (${res.ms} ms) → "${res.corrected}"`;
+  });
+});
+
+document.getElementById('fetchModelsBtn')?.addEventListener('click', () => {
+  const statusEl = document.getElementById('aiTestStatus');
+  const picker = document.getElementById('aiModelsPicker');
+  const aiConfig = readAiForm();
+
+  statusEl.style.color = '#a1a1aa';
+  statusEl.textContent = 'Buscando modelos disponíveis...';
+
+  chrome.runtime.sendMessage({ type: 'AI_LIST_MODELS', aiConfig }, (res) => {
+    if (chrome.runtime.lastError || !res?.ok) {
+      statusEl.style.color = '#fda4af';
+      statusEl.textContent = `Erro ao listar: ${res?.error || chrome.runtime.lastError?.message}`;
+      return;
+    }
+
+    picker.textContent = '';
+    const first = document.createElement('option');
+    first.value = '';
+    first.textContent = `Selecione um modelo (${res.models.length} encontrados)...`;
+    picker.appendChild(first);
+
+    for (const id of res.models) {
+      const opt = document.createElement('option');
+      opt.value = id;
+      opt.textContent = id;
+      picker.appendChild(opt);
+    }
+
+    picker.style.display = 'block';
+    statusEl.style.color = '#4ade80';
+    statusEl.textContent = `${res.models.length} modelos carregados. Escolha um na lista acima.`;
+  });
+});
+
+document.getElementById('aiModelsPicker')?.addEventListener('change', (e) => {
+  if (!e.target.value) return;
+  document.getElementById('optAiModel').value = e.target.value;
+});
+
+document.getElementById('addIgnoredBtn')?.addEventListener('click', () => {
+  const input = document.getElementById('newIgnoredInput');
+  const word = input.value.trim().toLowerCase();
+  if (!word) return;
+  if (!ignoredWords.includes(word)) {
+    ignoredWords.push(word);
+    chrome.storage.local.set({ ignoredWords }, () => showToast('Palavra ignorada'));
+  }
+  input.value = '';
+  renderAll();
+});
+
+// Diagnóstico do motor WASM
+const testerInput = document.getElementById('testerInput');
+const testerMeta = document.getElementById('testerMeta');
+const testerResults = document.getElementById('testerResults');
+
+testerInput?.addEventListener('input', () => {
+  clearTimeout(testTimer);
+  const text = testerInput.value;
+  if (!text.trim()) {
+    testerMeta.textContent = 'Aguardando texto...';
+    testerResults.textContent = '';
+    return;
+  }
+
+  testTimer = setTimeout(() => {
+    chrome.runtime.sendMessage({ type: 'ANALYZE_TEXT', text }, (res) => {
+      if (chrome.runtime.lastError || !res?.ok) {
+        testerMeta.textContent = 'Erro ao consultar o motor WASM.';
+        return;
+      }
+      testerMeta.textContent = `Tempo de análise: ${res.ms} ms · ${res.lints.length} ${res.lints.length === 1 ? 'aviso' : 'avisos'}`;
+      testerResults.textContent = '';
+      for (const lint of res.lints) {
+        const row = document.createElement('div');
+        row.className = 'lint-item';
+        const word = text.slice(lint.span.start, lint.span.end);
+        const sug = lint.suggestions?.length ? lint.suggestions.join(', ') : 'sem sugestão';
+        row.innerHTML = `<span><strong>${word}</strong> · ${lint.message}</span><span class="tag">${sug}</span>`;
+        testerResults.appendChild(row);
+      }
+    });
+  }, 180);
+});
+
+// Backup e restauração
+document.getElementById('optExportBtn')?.addEventListener('click', async () => {
+  const data = await chrome.storage.local.get(['harperSettings', 'ignoredWords', 'harperUserCache']);
+  const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `harper-ptbr-backup-${new Date().toISOString().slice(0, 10)}.json`;
+  a.click();
+  URL.revokeObjectURL(url);
+  showToast('Backup baixado');
+  if (data.harperSettings?.ai) {
+    data.harperSettings = {
+      ...data.harperSettings,
+      ai: { ...data.harperSettings.ai, apiKey: '' },
+    };
+  }
+});
+
+const optImportFile = document.getElementById('optImportFile');
+document.getElementById('optImportBtn')?.addEventListener('click', () => optImportFile?.click());
+
+optImportFile?.addEventListener('change', async (e) => {
+  const file = e.target.files?.[0];
+  if (!file) return;
+  try {
+    const parsed = JSON.parse(await file.text());
+    const payload = {};
+    if (parsed.harperSettings) payload.harperSettings = mergeSettings(parsed.harperSettings);
+    if (Array.isArray(parsed.ignoredWords)) payload.ignoredWords = parsed.ignoredWords;
+    if (parsed.harperUserCache) payload.harperUserCache = parsed.harperUserCache;
+    await chrome.storage.local.set(payload);
+    if (payload.harperSettings) settings = payload.harperSettings;
+    if (payload.ignoredWords) ignoredWords = payload.ignoredWords;
+    if (payload.harperUserCache) userCache = payload.harperUserCache;
+    renderAll();
+    showToast('Backup restaurado');
+  } catch (_) {
+    showToast('Arquivo JSON inválido');
+  }
+  e.target.value = '';
+});
+
+document.getElementById('resetSettingsBtn')?.addEventListener('click', () => {
+  if (!confirm('Restaurar todas as configurações e atalhos para o padrão?')) return;
+  settings = mergeSettings();
+  saveSettings('Padrões restaurados');
+  renderAll();
+});
+
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area !== 'local') return;
+  if (changes.harperSettings?.newValue) {
+    settings = mergeSettings(changes.harperSettings.newValue);
+  }
+  if (Array.isArray(changes.ignoredWords?.newValue)) {
+    ignoredWords = changes.ignoredWords.newValue;
+  }
+  if (changes.harperUserCache) {
+    userCache = changes.harperUserCache.newValue || { wordFreq: {}, typoFreq: {} };
+  }
+  renderAll();
+});
+
+chrome.storage.local.get(['harperSettings', 'ignoredWords', 'harperUserCache'], (res) => {
+  settings = mergeSettings(res?.harperSettings);
+  if (Array.isArray(res?.ignoredWords)) ignoredWords = res.ignoredWords;
+  if (res?.harperUserCache) userCache = res.harperUserCache;
+  renderAll();
+});

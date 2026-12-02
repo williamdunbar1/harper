@@ -3,26 +3,10 @@ const WORD_DELIMITERS = /[\s\u00A0.,!?;:]/;
 const DEBOUNCE_MS = 220;
 
 const SLANG_MAP = {
-  vc: 'você',
-  vcs: 'vocês',
-  tb: 'também',
-  tbm: 'também',
-  fds: 'fim de semana',
-  qnd: 'quando',
-  pq: 'porque',
-  blz: 'beleza',
-  msg: 'mensagem',
-  flw: 'falou',
-  vlw: 'valeu',
-  pfv: 'por favor',
-  cmg: 'comigo',
-  ctg: 'contigo',
-  obg: 'obrigado',
-  hj: 'hoje',
-  td: 'tudo',
-  mto: 'muito',
-  mts: 'muitos',
-  mtas: 'muitas',
+  vc: 'você', vcs: 'vocês', tb: 'também', tbm: 'também', fds: 'fim de semana',
+  qnd: 'quando', pq: 'porque', blz: 'beleza', msg: 'mensagem', flw: 'falou',
+  vlw: 'valeu', pfv: 'por favor', cmg: 'comigo', ctg: 'contigo', obg: 'obrigado',
+  hj: 'hoje', td: 'tudo', mto: 'muito', mts: 'muitos', mtas: 'muitas',
 };
 
 const EN_COMMON_WORDS = new Set([
@@ -32,9 +16,41 @@ const EN_COMMON_WORDS = new Set([
   'hello', 'here', 'there', 'they', 'them', 'their', 'some', 'about', 'into',
 ]);
 
+const PROPER_NOUN_TRIGGERS = new Set([
+  'oi', 'olá', 'ola', 'fala', 'salve', 'eai', 'obg', 'obrigado', 'obrigada', 'valeu',
+  'sr', 'sra', 'dr', 'dra', 'prof', 'profa', 'dona', 'seu', 'tio', 'tia',
+  'chamo', 'chama', 'chamado', 'chamada', 'nome', 'apelido', 'sobrenome',
+  'cidade', 'município', 'municipio', 'bairro', 'rua', 'avenida', 'av', 'praia', 'estado',
+  'empresa', 'loja', 'banco', 'agência', 'agencia', 'faculdade', 'universidade',
+  'escola', 'clínica', 'clinica', 'hospital', 'farmácia', 'farmacia', 'restaurante',
+  'mercado', 'supermercado', 'site', 'app', 'aplicativo', 'sistema', 'marca',
+  'equipe', 'time', 'cliente', 'fornecedor', 'amigo', 'amiga', 'professor', 'professora',
+]);
+
+const PROPER_NOUN_PHRASES = [
+  /\b(?:falei|falar|conversei|conversar|fui|estou|tô|to|saí|sai)\s+com\s+(?:o|a)?\s*$/i,
+  /\b(?:mandei|mandar|enviei|enviar|perguntei|perguntar|liguei|ligar)\s+(?:pro|pra|para\s+o|para\s+a)\s*$/i,
+  /\b(?:moro|morar|mora|morava|fica|ficou|estou|tô|to|aqui|lá|la)\s+em\s*$/i,
+  /\b(?:vou|ir|fui|indo|volto|voltar)\s+(?:pra|para)\s*$/i,
+  /\b(?:vim|sou|somos|saiu|saí|sai)\s+(?:de|do|da)\s*$/i,
+  /\b(?:meu|minha)\s+nome\s+(?:é|e)\s*$/i,
+  /\b(?:comprei|compro|trabalho|trabalha|estudo|estuda)\s+(?:na|no)\s*$/i,
+];
+
+const PROPER_NOUN_PATTERN = /(?:[kwy]|th|ph|ck|sh|gh|tz|sz|\d)|[a-zà-ý](?:ll|tt|nn|zz)[a-zà-ý]/i;
+
+const INTRO_COMMA_PHRASES = new Set([
+  'olá', 'oi', 'opa', 'bom dia', 'boa tarde', 'boa noite',
+  'aliás', 'inclusive', 'enfim', 'resumindo', 'portanto',
+  'entretanto', 'todavia', 'contudo', 'além disso', 'na verdade',
+  'por exemplo', 'ou seja', 'isto é', 'por enquanto', 'sinceramente',
+  'infelizmente', 'felizmente', 'atenciosamente', 'abraços',
+]);
+
 const DEFAULT_SETTINGS = {
   mode: 'all',
   autoCorrect: true,
+  autoPunctuation: true,
   expandSlang: true,
   skipEnglish: true,
   disabledSites: [],
@@ -51,12 +67,17 @@ let uiPill = null;
 let underlineLayer = null;
 let currentLints = [];
 let lastMs = '0.0';
-let isMinimized = false;
+let isMinimized = true;
 let ignoredWords = new Set();
 let sessionIgnored = new Set();
 let isComposing = false;
 let isAutoApplying = false;
 let lastAutoFix = null;
+let aiTimer = null;
+let aiSuggestion = null;
+let aiLoading = false;
+let aiError = '';
+let lastAiText = '';
 
 function getEffectiveHostname() {
   try {
@@ -66,13 +87,9 @@ function getEffectiveHostname() {
       if (topHost) return topHost;
     }
   } catch (_) {}
-  if (window.location.hostname) {
-    return window.location.hostname.toLowerCase();
-  }
+  if (window.location.hostname) return window.location.hostname.toLowerCase();
   try {
-    if (document.referrer) {
-      return new URL(document.referrer).hostname.toLowerCase();
-    }
+    if (document.referrer) return new URL(document.referrer).hostname.toLowerCase();
   } catch (_) {}
   return '';
 }
@@ -81,24 +98,16 @@ const SITE_HOST = getEffectiveHostname();
 
 function isExtensionEnabledHere() {
   if (!SITE_HOST) return settings.mode === 'all';
-  if (settings.mode === 'only') {
-    return settings.enabledSites.includes(SITE_HOST);
-  }
+  if (settings.mode === 'only') return settings.enabledSites.includes(SITE_HOST);
   return !settings.disabledSites.includes(SITE_HOST);
 }
 
 try {
   if (chrome.storage?.local) {
     chrome.storage.local.get(['ignoredWords', 'harperSettings'], (res) => {
-      if (Array.isArray(res?.ignoredWords)) {
-        ignoredWords = new Set(res.ignoredWords);
-      }
-      if (res?.harperSettings) {
-        settings = { ...DEFAULT_SETTINGS, ...res.harperSettings };
-      }
-      if (!isExtensionEnabledHere()) {
-        hideUI();
-      }
+      if (Array.isArray(res?.ignoredWords)) ignoredWords = new Set(res.ignoredWords);
+      if (res?.harperSettings) settings = { ...DEFAULT_SETTINGS, ...res.harperSettings };
+      if (!isExtensionEnabledHere()) hideUI();
     });
 
     chrome.storage.onChanged.addListener((changes, area) => {
@@ -136,6 +145,138 @@ function sendLearnCorrection(original, correction, rule, weight = 1) {
   );
 }
 
+function foldDiacritics(str) {
+  return String(str || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+}
+
+function isAccentOnlyFix(original, suggestions) {
+  if (!Array.isArray(suggestions) || suggestions.length === 0) return false;
+  const origFolded = foldDiacritics(original);
+  return suggestions.some((s) => foldDiacritics(s) === origFolded);
+}
+
+function simpleEditDistance(a, b) {
+  if (a === b) return 0;
+  const m = a.length;
+  const n = b.length;
+  if (Math.abs(m - n) > 2) return 3;
+  const dp = Array.from({ length: n + 1 }, (_, j) => j);
+  for (let i = 1; i <= m; i++) {
+    let prev = dp[0];
+    dp[0] = i;
+    for (let j = 1; j <= n; j++) {
+      const temp = dp[j];
+      dp[j] = Math.min(dp[j] + 1, dp[j - 1] + 1, prev + (a[i - 1] === b[j - 1] ? 0 : 1));
+      prev = temp;
+    }
+  }
+  return dp[n];
+}
+
+function isAtSentenceStart(text, startIdx) {
+  const before = text.slice(0, startIdx).trimEnd();
+  if (!before) return true;
+  return /[.!?…\n]$/.test(before);
+}
+
+function isLikelyProperNoun(text, span, suggestions) {
+  const original = text.slice(span.start, span.end).trim();
+  if (!original) return false;
+  if (isAccentOnlyFix(original, suggestions)) return false;
+
+  const startsUpper = /^[A-ZÀ-Ý]/.test(original);
+  const hasInnerUpper = /^.[a-zà-ý]*[A-ZÀ-Ý]/.test(original);
+  const isAllCaps =
+    original.length >= 2 &&
+    original === original.toUpperCase() &&
+    original !== original.toLowerCase();
+
+  if (isAllCaps || hasInnerUpper) return true;
+  if (startsUpper && !isAtSentenceStart(text, span.start)) return true;
+  if (PROPER_NOUN_PATTERN.test(original)) return true;
+
+  const beforeWindow = text.slice(Math.max(0, span.start - 40), span.start);
+  if (PROPER_NOUN_PHRASES.some((re) => re.test(beforeWindow))) return true;
+
+  const prevWords = beforeWindow
+    .replace(/[,:;()[\]"'«»]+/g, ' ')
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean);
+  const prev1 = (prevWords[prevWords.length - 1] || '').toLowerCase();
+  const prev2 = (prevWords[prevWords.length - 2] || '').toLowerCase();
+
+  if (PROPER_NOUN_TRIGGERS.has(prev1)) return true;
+  if (['o', 'a', 'os', 'as', 'do', 'da', 'no', 'na'].includes(prev1) && PROPER_NOUN_TRIGGERS.has(prev2)) {
+    return true;
+  }
+  return false;
+}
+
+const VERB_CONJUGATION_GROUPS = [
+  {
+    orig: ['amos', 'ando', 'aram', 'avam', 'ávamos', 'arei', 'ará', 'arão', 'aremos', 'aria', 'ariam', 'aríamos', 'asse', 'assem', 'ássemos', 'armos', 'arem', 'ado', 'ada', 'ados', 'adas', 'ei', 'ou', 'ar'],
+    sugg: ['ar', 'a', 'as', 'am', 'amos', 'ando', 'ado', 'ada', 'ados', 'adas', 'ei', 'ou', 'aram', 'ava', 'avas', 'avam', 'ávamos', 'arei', 'ará', 'arão', 'aremos', 'aria', 'ariam', 'aríamos', 'e', 'es', 'em', 'emos', 'asse', 'asses', 'assem', 'ássemos', 'armos', 'arem', 'o'],
+  },
+  {
+    orig: ['emos', 'endo', 'eram', 'iam', 'íamos', 'erei', 'erá', 'erão', 'eremos', 'eria', 'eriam', 'eríamos', 'esse', 'essem', 'êssemos', 'ermos', 'erem', 'ido', 'ida', 'idos', 'idas', 'eu', 'er'],
+    sugg: ['er', 'e', 'es', 'em', 'emos', 'endo', 'ido', 'ida', 'idos', 'idas', 'i', 'eu', 'eram', 'ia', 'ias', 'iam', 'íamos', 'erei', 'erá', 'erão', 'eremos', 'eria', 'eriam', 'eríamos', 'a', 'as', 'am', 'amos', 'esse', 'esses', 'essem', 'êssemos', 'ermos', 'erem', 'o'],
+  },
+  {
+    orig: ['imos', 'indo', 'iram', 'iam', 'íamos', 'irei', 'irá', 'irão', 'iremos', 'iria', 'iriam', 'iríamos', 'isse', 'issem', 'íssemos', 'irmos', 'irem', 'ido', 'ida', 'idos', 'idas', 'iu', 'ir'],
+    sugg: ['ir', 'e', 'es', 'em', 'imos', 'indo', 'ido', 'ida', 'idos', 'idas', 'i', 'iu', 'iram', 'ia', 'ias', 'iam', 'íamos', 'irei', 'irá', 'irão', 'iremos', 'iria', 'iriam', 'iríamos', 'a', 'as', 'am', 'amos', 'isse', 'isses', 'issem', 'íssemos', 'irmos', 'irem', 'o'],
+  },
+];
+
+function isValidVerbInflection(original, suggestions) {
+  if (!original || !Array.isArray(suggestions) || suggestions.length === 0) return false;
+  if (isAccentOnlyFix(original, suggestions)) return false;
+
+  const lower = original.toLowerCase();
+  for (const group of VERB_CONJUGATION_GROUPS) {
+    for (const origSuf of group.orig) {
+      if (!lower.endsWith(origSuf)) continue;
+      const stem = lower.slice(0, lower.length - origSuf.length);
+      if (stem.length < 4) continue;
+
+      const matchesFamily = suggestions.some((s) => {
+        const sLower = String(s || '').toLowerCase();
+        if (!sLower.startsWith(stem)) return false;
+        const suggSuf = sLower.slice(stem.length);
+        return group.sugg.includes(suggSuf);
+      });
+      if (matchesFamily) return true;
+    }
+  }
+  return false;
+}
+
+function canAutoCorrectLint(text, lint) {
+  if (!lint.suggestions?.length) return false;
+  if (lint.rule !== 'ortografia') return true;
+
+  const original = text.slice(lint.span.start, lint.span.end).trim();
+  const replacement = lint.suggestions[0];
+  if (!original || !replacement) return false;
+
+  if (isAccentOnlyFix(original, [replacement])) return true;
+  if (/^[A-ZÀ-Ý]/.test(original)) return false;
+
+  const origFolded = foldDiacritics(original);
+  const replFolded = foldDiacritics(replacement);
+  if (origFolded[0] !== replFolded[0]) return false;
+  if (simpleEditDistance(origFolded, replFolded) > 1) return false;
+
+  if (origFolded.length >= 6 && origFolded.length === replFolded.length) {
+    const prefixLen = origFolded.length - 4;
+    if (origFolded.slice(0, prefixLen) === replFolded.slice(0, prefixLen)) {
+      return false;
+    }
+  }
+
+  return true;
+}
+
 function isLikelyEnglish(text) {
   if (!settings.skipEnglish) return false;
   const words = text.toLowerCase().match(/[a-z]{2,}/g) || [];
@@ -162,9 +303,7 @@ function getCompletedToken(text, caret) {
   const match = beforeDelimiter.match(/(\S+)$/);
   if (!match) return null;
   const raw = match[1];
-  const start = caret - 1 - raw.length;
-  const end = caret - 1;
-  return { raw, start, end };
+  return { raw, start: caret - 1 - raw.length, end: caret - 1 };
 }
 
 function matchCasing(original, replacement) {
@@ -187,17 +326,16 @@ function tryExpandShortcutOrSlang(el, text, caret) {
   if (Object.prototype.hasOwnProperty.call(customShortcuts, lower)) {
     const replacement = customShortcuts[lower];
     applySingleSpan(el, { start: tok.start, end: tok.end }, replacement);
-    const delta = replacement.length - (tok.end - tok.start);
-    setCaretOffset(el, caret + delta);
+    setCaretOffset(el, caret + replacement.length - (tok.end - tok.start));
     hideUI();
     return true;
   }
 
-  if (settings.expandSlang && Object.prototype.hasOwnProperty.call(SLANG_MAP, lower)) {
-    const replacement = matchCasing(tok.raw, SLANG_MAP[lower]);
+  const slangMap = settings.slang || SLANG_MAP;
+  if (settings.expandSlang && Object.prototype.hasOwnProperty.call(slangMap, lower)) {
+    const replacement = matchCasing(tok.raw, slangMap[lower]);
     applySingleSpan(el, { start: tok.start, end: tok.end }, replacement);
-    const delta = replacement.length - (tok.end - tok.start);
-    setCaretOffset(el, caret + delta);
+    setCaretOffset(el, caret + replacement.length - (tok.end - tok.start));
     hideUI();
     return true;
   }
@@ -205,6 +343,99 @@ function tryExpandShortcutOrSlang(el, text, caret) {
   return false;
 }
 
+function tryDoubleSpacePeriod(el, text, caret) {
+  if (!settings.autoPunctuation || caret === null || caret < 3) return false;
+  if (isLikelyEnglish(text)) return false;
+
+  const last1 = text[caret - 1];
+  const last2 = text[caret - 2];
+  const prevChar = text[caret - 3];
+
+  if (!/[ \u00A0]/.test(last1) || !/[ \u00A0]/.test(last2)) return false;
+  if (!/[\p{L}\p{N})"'»]/u.test(prevChar)) return false;
+  if (isProtectedSpan(text, { start: Math.max(0, caret - 6), end: caret - 2 })) return false;
+
+  applySingleSpan(el, { start: caret - 2, end: caret }, '. ');
+  setCaretOffset(el, caret);
+  hideUI();
+  return true;
+}
+
+function applyAutoPunctuation(el, text, caret) {
+  if (!settings.autoPunctuation || caret === null || caret < 2) return false;
+  if (!WORD_DELIMITERS.test(text[caret - 1])) return false;
+  if (isLikelyEnglish(text)) return false;
+
+  const isSpace = /[ \u00A0]/.test(text[caret - 1]);
+  let curText = text;
+  const curCaret = caret;
+  let changed = false;
+
+  const beforeDelimiter = curText.slice(0, curCaret - 1);
+  if (!beforeDelimiter || /[.,!?;:\-–—(\[\s\u00A0]$/.test(beforeDelimiter)) return false;
+  if (isProtectedSpan(curText, { start: Math.max(0, curCaret - 6), end: curCaret - 1 })) return false;
+
+  const clauseStart = Math.max(
+    beforeDelimiter.lastIndexOf('.'),
+    beforeDelimiter.lastIndexOf('!'),
+    beforeDelimiter.lastIndexOf('?'),
+    beforeDelimiter.lastIndexOf('\n')
+  ) + 1;
+
+  const rawClause = beforeDelimiter.slice(clauseStart);
+  const leadingMatch = rawClause.match(/^[\s\u00A0\u200B-\u200D\uFEFF]*/);
+  const leadingSpaces = leadingMatch ? leadingMatch[0].length : 0;
+  let clause = rawClause.slice(leadingSpaces);
+  const clauseTextStart = clauseStart + leadingSpaces;
+
+  const prevPunct = clauseStart > 0 ? beforeDelimiter[clauseStart - 1] : '';
+  const isSentenceStart = clauseStart === 0 || ['.', '!', '?', '\n'].includes(prevPunct);
+  const isSpecialToken = /^(?:https?:\/\/|www\.|[@#/])/i.test(clause) || /^[a-zà-ý][A-ZÀ-Ý]/.test(clause);
+
+  // 1. Maiúscula automática no início da mensagem, nova linha ou após . ! ?
+  if (isSentenceStart && !isSpecialToken && /^\p{Ll}/u.test(clause) && !/\s/.test(clause)) {
+    const cap = clause[0].toUpperCase() + clause.slice(1);
+    applySingleSpan(el, { start: clauseTextStart, end: curCaret - 1 }, cap);
+    setCaretOffset(el, curCaret);
+    curText = extractText(el);
+    clause = cap;
+    changed = true;
+  }
+
+  if (!isSpace) return changed;
+
+  // 2. Vírgula após saudações e conectivos no início da frase
+  if (INTRO_COMMA_PHRASES.has(clause.toLowerCase())) {
+    applySingleSpan(el, { start: curCaret - 1, end: curCaret }, ', ');
+    setCaretOffset(el, curCaret + 1);
+    return true;
+  }
+
+  // 3. Vírgula antes e depois de expressões explicativas no meio da frase
+  const midBoth = clause.match(/^(.+[\p{L}\p{N}])(\s+)(ou seja|por exemplo|isto é|além disso|no entanto)$/iu);
+  if (midBoth) {
+    const exprStart = clauseTextStart + midBoth[1].length;
+    const replacement = `, ${midBoth[3]}, `;
+    applySingleSpan(el, { start: exprStart, end: curCaret }, replacement);
+    setCaretOffset(el, curCaret + replacement.length - (curCaret - exprStart));
+    return true;
+  }
+
+  // 4. Vírgula antes de conjunções adversativas no meio da frase
+  const advMatch = clause.match(/^(.+[\p{L}\p{N}])(\s+)(mas|porém|contudo|todavia|entretanto)$/iu);
+  if (advMatch) {
+    const wordCount = (advMatch[1].match(/[\p{L}\p{N}]+/gu) || []).length;
+    if (wordCount >= 2 && !/\b(?:não\s+só|nao\s+so|nem|ou)$/iu.test(advMatch[1])) {
+      const gapStart = clauseTextStart + advMatch[1].length;
+      const gapEnd = gapStart + advMatch[2].length;
+      applySingleSpan(el, { start: gapStart, end: gapEnd }, ', ');
+      setCaretOffset(el, curCaret + (2 - advMatch[2].length));
+      return true;
+    }
+  }
+
+  return changed;
+}
 function getDeepActiveElement() {
   let el = document.activeElement;
   while (el && el.shadowRoot && el.shadowRoot.activeElement) {
@@ -215,9 +446,7 @@ function getDeepActiveElement() {
 
 function getSelectionFor(el) {
   const root = el?.getRootNode?.();
-  if (root && typeof root.getSelection === 'function') {
-    return root.getSelection();
-  }
+  if (root && typeof root.getSelection === 'function') return root.getSelection();
   return window.getSelection();
 }
 
@@ -272,24 +501,19 @@ function getContentEditableData(el) {
     fullText += text;
     segments.push({ node, start, end: fullText.length });
   }
-
   return { fullText, segments };
 }
 
 function extractText(el) {
-  if (el.tagName === 'TEXTAREA' || el.tagName === 'INPUT') {
-    return el.value;
-  }
+  if (el.tagName === 'TEXTAREA' || el.tagName === 'INPUT') return el.value;
   return getContentEditableData(el).fullText;
 }
 
 function getCaretOffset(el) {
   try {
     if (el.tagName === 'TEXTAREA' || el.tagName === 'INPUT') {
-      if (el.selectionStart !== el.selectionEnd) return null;
-      return el.selectionStart;
+      return el.selectionStart === el.selectionEnd ? el.selectionStart : null;
     }
-
     if (el.isContentEditable) {
       const sel = getSelectionFor(el);
       if (!sel || sel.rangeCount === 0 || !sel.isCollapsed) return null;
@@ -302,15 +526,12 @@ function getCaretOffset(el) {
         const seg = segments.find((s) => s.node === node);
         return seg ? seg.start + offset : null;
       }
-
       if (node.nodeType === Node.ELEMENT_NODE && segments.length > 0) {
         if (offset === 0) return 0;
         const prevChild = node.childNodes[offset - 1];
         if (prevChild) {
           const inside = segments.filter((s) => prevChild === s.node || prevChild.contains(s.node));
-          if (inside.length > 0) {
-            return inside[inside.length - 1].end;
-          }
+          if (inside.length > 0) return inside[inside.length - 1].end;
         }
       }
     }
@@ -320,13 +541,11 @@ function getCaretOffset(el) {
 
 function setCaretOffset(el, targetOffset) {
   const safeOffset = Math.max(0, targetOffset);
-
   if (el.tagName === 'TEXTAREA' || el.tagName === 'INPUT') {
     const clamped = Math.min(el.value.length, safeOffset);
     el.setSelectionRange(clamped, clamped);
     return;
   }
-
   if (el.isContentEditable) {
     const { segments } = getContentEditableData(el);
     if (segments.length === 0) return;
@@ -356,11 +575,7 @@ function applySingleSpan(el, span, replacement) {
       if (!inserted) {
         el.setRangeText(replacement, span.start, span.end, 'end');
         el.dispatchEvent(
-          new InputEvent('input', {
-            bubbles: true,
-            inputType: 'insertReplacementText',
-            data: replacement,
-          })
+          new InputEvent('input', { bubbles: true, inputType: 'insertReplacementText', data: replacement })
         );
       }
       return;
@@ -391,11 +606,7 @@ function applySingleSpan(el, span, replacement) {
         range.deleteContents();
         range.insertNode(document.createTextNode(replacement));
         el.dispatchEvent(
-          new InputEvent('input', {
-            bubbles: true,
-            inputType: 'insertReplacementText',
-            data: replacement,
-          })
+          new InputEvent('input', { bubbles: true, inputType: 'insertReplacementText', data: replacement })
         );
       }
     }
@@ -407,9 +618,7 @@ function applySingleSpan(el, span, replacement) {
 function applySuggestion(el, span, replacement, rule = '') {
   const original = extractText(el).slice(span.start, span.end).trim();
   applySingleSpan(el, span, replacement);
-  if (original) {
-    sendLearnCorrection(original, replacement, rule, 2);
-  }
+  if (original) sendLearnCorrection(original, replacement, rule, 2);
   scheduleCheck(el);
 }
 
@@ -420,7 +629,6 @@ function getActionableLints(lints) {
 
   const nonOverlapping = [];
   let minAppliedStart = Infinity;
-
   for (const lint of candidates) {
     if (lint.span.end <= minAppliedStart) {
       nonOverlapping.push(lint);
@@ -439,9 +647,7 @@ function applyAllSuggestions(el, lints) {
     const original = baseText.slice(lint.span.start, lint.span.end).trim();
     const replacement = lint.suggestions[0];
     applySingleSpan(el, lint.span, replacement);
-    if (original) {
-      sendLearnCorrection(original, replacement, lint.rule, 2);
-    }
+    if (original) sendLearnCorrection(original, replacement, lint.rule, 2);
   }
   scheduleCheck(el);
 }
@@ -449,9 +655,14 @@ function applyAllSuggestions(el, lints) {
 function filterIgnoredLints(text, lints) {
   return (lints || []).filter((lint) => {
     if (isProtectedSpan(text, lint.span)) return false;
-    const rawWord = text.slice(lint.span.start, lint.span.end).trim().toLowerCase();
-    if (sessionIgnored.has(rawWord)) return false;
-    if (lint.rule === 'ortografia' && ignoredWords.has(rawWord)) return false;
+    const rawWord = text.slice(lint.span.start, lint.span.end).trim();
+    const lowerWord = rawWord.toLowerCase();
+    if (sessionIgnored.has(lowerWord)) return false;
+    if (lint.rule === 'ortografia') {
+      if (ignoredWords.has(lowerWord)) return false;
+      if (isLikelyProperNoun(text, lint.span, lint.suggestions)) return false;
+      if (isValidVerbInflection(rawWord, lint.suggestions)) return false;
+    }
     return true;
   });
 }
@@ -474,8 +685,7 @@ function renderUnderlines(el, lints) {
       range.setStart(startSeg.node, Math.min(startSeg.node.length, Math.max(0, lint.span.start - startSeg.start)));
       range.setEnd(endSeg.node, Math.min(endSeg.node.length, Math.max(0, lint.span.end - endSeg.start)));
 
-      const rects = range.getClientRects();
-      for (const r of rects) {
+      for (const r of range.getClientRects()) {
         if (r.width < 2 || r.height < 2) continue;
         const mark = document.createElement('div');
         mark.className = 'underline-mark';
@@ -508,13 +718,12 @@ function runAutoCorrect(el, sentText, origCaret) {
 
       const filtered = filterIgnoredLints(sentText, response.lints);
       const readyToFix = filtered.filter((lint) => {
-        if (!lint.suggestions?.length) return false;
+        if (!canAutoCorrectLint(sentText, lint)) return false;
         if (lint.rule === 'pontuacao') return lint.span.end <= origCaret;
         return lint.span.end < origCaret;
       });
 
       const ordered = getActionableLints(readyToFix);
-
       if (ordered.length > 0) {
         let totalDelta = 0;
         const fixedOriginals = [];
@@ -528,20 +737,109 @@ function runAutoCorrect(el, sentText, origCaret) {
             fixedOriginals.push(origLower);
             fixes.push({ original: origLower, correction: replacement, rule: lint.rule });
           }
-
           applySingleSpan(el, lint.span, replacement);
           totalDelta += replacement.length - (lint.span.end - lint.span.start);
         }
 
-        setCaretOffset(el, origCaret + totalDelta);
+        const newCaret = origCaret + totalDelta;
+        setCaretOffset(el, newCaret);
         lastAutoFix = { el, words: fixedOriginals, fixes, time: Date.now() };
+        applyAutoPunctuation(el, extractText(el), newCaret);
         hideUI();
+        return;
+      }
+
+      if (applyAutoPunctuation(el, sentText, origCaret)) {
+        if (filtered.length > 0) scheduleCheck(el);
+        else hideUI();
         return;
       }
 
       renderLints(el, filtered, response.ms);
     }
   );
+}
+
+function requestAiReview(el, { forceExpand = false, autoApply = false } = {}) {
+  if (!settings.ai?.enabled || !chrome.runtime?.id || !isElementFocused(el)) return;
+
+  const sentText = extractText(el);
+  const trimmed = sentText.trim();
+  const wordCount = (trimmed.match(/[\p{L}\p{N}]+/gu) || []).length;
+  if (trimmed.length < 6 || wordCount < 2 || isLikelyEnglish(trimmed)) return;
+  if (autoApply && trimmed === lastAiText) return;
+
+  aiLoading = true;
+  aiError = '';
+  aiSuggestion = null;
+  if (forceExpand) isMinimized = false;
+  renderLints(el, currentLints, lastMs);
+
+  chrome.runtime.sendMessage({ type: 'AI_REVIEW', text: sentText }, (res) => {
+    aiLoading = false;
+    if (!isElementFocused(el) || extractText(el).trim() !== trimmed) return;
+
+    if (chrome.runtime.lastError || !res?.ok) {
+      aiError = res?.error || 'Falha ao consultar IA.';
+      renderLints(el, currentLints, lastMs);
+      return;
+    }
+
+    const corrected = String(res.corrected || '').trim();
+    if (!corrected || corrected === trimmed) {
+      lastAiText = trimmed;
+      if (forceExpand) {
+        aiError = `IA: texto correto (${res.ms} ms)`;
+        renderLints(el, currentLints, lastMs);
+        setTimeout(() => {
+          if (aiError.startsWith('IA: texto correto')) {
+            aiError = '';
+            renderLints(el, currentLints, lastMs);
+          }
+        }, 1600);
+      } else {
+        renderLints(el, currentLints, lastMs);
+      }
+      return;
+    }
+
+    lastAiText = corrected;
+
+    if (autoApply) {
+      const cur = extractText(el);
+      const trailingSpace = /[ \u00A0]$/.test(cur) ? ' ' : '';
+      const finalText = corrected + trailingSpace;
+      applySingleSpan(el, { start: 0, end: cur.length }, finalText);
+      setCaretOffset(el, finalText.length);
+      aiSuggestion = null;
+      aiError = `✨ IA corrigiu (${res.ms} ms)`;
+      isMinimized = false;
+      renderLints(el, currentLints, lastMs);
+      setTimeout(() => {
+        if (aiError.startsWith('✨ IA corrigiu')) {
+          aiError = '';
+          renderLints(el, currentLints, lastMs);
+        }
+      }, 1800);
+      return;
+    }
+
+    aiSuggestion = { original: sentText, corrected, ms: res.ms };
+    if (forceExpand) isMinimized = false;
+    renderLints(el, currentLints, lastMs);
+  });
+}
+
+function scheduleAiCheck(el) {
+  clearTimeout(aiTimer);
+  if (!settings.ai?.enabled || !settings.ai?.autoAfterPause) return;
+  aiTimer = setTimeout(() => {
+    const trimmed = extractText(el).trim();
+    const words = (trimmed.match(/[\p{L}\p{N}]+/gu) || []).length;
+    if (trimmed.length >= 6 && words >= 2 && trimmed !== lastAiText) {
+      requestAiReview(el, { forceExpand: false, autoApply: true });
+    }
+  }, 1500);
 }
 
 function ensureUI() {
@@ -553,185 +851,58 @@ function ensureUI() {
 
   const style = document.createElement('style');
   style.textContent = `
-    .underline-layer {
-      position: fixed;
-      top: 0;
-      left: 0;
-      pointer-events: none;
-    }
-    .underline-mark {
-      position: fixed;
-      height: 2px;
-      border-radius: 2px;
-      background: rgba(251, 191, 36, 0.72);
-      pointer-events: none;
-    }
+    .underline-layer { position: fixed; top: 0; left: 0; pointer-events: none; }
+    .underline-mark { position: fixed; height: 2px; border-radius: 2px; background: rgba(251, 191, 36, 0.72); pointer-events: none; }
     .panel {
-      position: fixed;
-      pointer-events: auto;
-      min-width: 230px;
-      max-width: 320px;
-      background: rgba(24, 24, 27, 0.94);
-      backdrop-filter: blur(10px);
-      -webkit-backdrop-filter: blur(10px);
-      color: #f4f4f5;
-      border: 1px solid rgba(255, 255, 255, 0.08);
-      border-radius: 12px;
-      padding: 8px 11px;
-      font: 12px/1.45 system-ui, -apple-system, sans-serif;
+      position: fixed; pointer-events: auto; min-width: 230px; max-width: 320px;
+      background: rgba(24, 24, 27, 0.94); backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px);
+      color: #f4f4f5; border: 1px solid rgba(255, 255, 255, 0.08); border-radius: 12px;
+      padding: 8px 11px; font: 12px/1.45 system-ui, -apple-system, sans-serif;
       box-shadow: 0 12px 32px rgba(0, 0, 0, 0.42);
-      opacity: 0;
-      transform: translateY(4px) scale(0.98);
-      transition: opacity 140ms ease, transform 140ms ease;
-      display: none;
+      opacity: 0; transform: translateY(4px) scale(0.98);
+      transition: opacity 140ms ease, transform 140ms ease; display: none;
     }
-    .panel.visible {
-      display: block;
-      opacity: 1;
-      transform: translateY(0) scale(1);
-    }
-    .header {
-      display: flex;
-      justify-content: space-between;
-      align-items: center;
-      gap: 8px;
-      font-size: 10.5px;
-      color: #a1a1aa;
-      margin-bottom: 6px;
-    }
-    .header-left {
-      display: flex;
-      align-items: center;
-      gap: 6px;
-    }
-    .dot {
-      width: 6px;
-      height: 6px;
-      border-radius: 50%;
-      background: #4ade80;
-      flex-shrink: 0;
-    }
-    .header-right {
-      display: flex;
-      align-items: center;
-      gap: 5px;
-    }
+    .panel.visible { display: block; opacity: 1; transform: translateY(0) scale(1); }
+    .header { display: flex; justify-content: space-between; align-items: center; gap: 8px; font-size: 10.5px; color: #a1a1aa; margin-bottom: 6px; }
+    .header-left, .header-right { display: flex; align-items: center; gap: 6px; }
+    .dot { width: 6px; height: 6px; border-radius: 50%; background: #4ade80; flex-shrink: 0; }
     .fix-all {
-      background: rgba(22, 101, 52, 0.45);
-      color: #86efac;
-      border: 1px solid rgba(74, 222, 128, 0.25);
-      border-radius: 999px;
-      padding: 1px 8px;
-      font: 10.5px/1.4 system-ui, -apple-system, sans-serif;
-      cursor: pointer;
-      white-space: nowrap;
+      background: rgba(22, 101, 52, 0.45); color: #86efac; border: 1px solid rgba(74, 222, 128, 0.25);
+      border-radius: 999px; padding: 1px 8px; font: 10.5px/1.4 system-ui, -apple-system, sans-serif;
+      cursor: pointer; white-space: nowrap;
     }
-    .fix-all:hover {
-      background: rgba(22, 101, 52, 0.75);
-    }
+    .fix-all:hover { background: rgba(22, 101, 52, 0.75); }
     .toggle-btn {
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      width: 20px;
-      height: 20px;
-      border-radius: 6px;
-      background: transparent;
-      color: #a1a1aa;
-      border: 1px solid transparent;
-      cursor: pointer;
-      padding: 0;
+      display: inline-flex; align-items: center; justify-content: center; width: 20px; height: 20px;
+      border-radius: 6px; background: transparent; color: #a1a1aa; border: 1px solid transparent; cursor: pointer; padding: 0;
     }
-    .toggle-btn:hover {
-      background: rgba(255, 255, 255, 0.08);
-      color: #f4f4f5;
-    }
-    .item {
-      padding: 6px 0;
-      border-top: 1px solid rgba(255, 255, 255, 0.06);
-    }
-    .item:first-of-type {
-      border-top: none;
-      padding-top: 2px;
-    }
-    .msg {
-      color: #e4e4e7;
-      margin-bottom: 5px;
-    }
-    .actions {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 5px;
-    }
+    .toggle-btn:hover { background: rgba(255, 255, 255, 0.08); color: #f4f4f5; }
+    .item { padding: 6px 0; border-top: 1px solid rgba(255, 255, 255, 0.06); }
+    .item:first-of-type { border-top: none; padding-top: 2px; }
+    .msg { color: #e4e4e7; margin-bottom: 5px; }
+    .actions { display: flex; flex-wrap: wrap; gap: 5px; }
     .btn {
-      background: rgba(255, 255, 255, 0.06);
-      color: #4ade80;
-      border: 1px solid rgba(255, 255, 255, 0.08);
-      border-radius: 999px;
-      padding: 2px 9px;
-      font: 11.5px/1.4 system-ui, -apple-system, sans-serif;
-      cursor: pointer;
+      background: rgba(255, 255, 255, 0.06); color: #4ade80; border: 1px solid rgba(255, 255, 255, 0.08);
+      border-radius: 999px; padding: 2px 9px; font: 11.5px/1.4 system-ui, -apple-system, sans-serif; cursor: pointer;
     }
-    .btn:hover {
-      background: rgba(74, 222, 128, 0.14);
-      border-color: rgba(74, 222, 128, 0.35);
-    }
+    .btn:hover { background: rgba(74, 222, 128, 0.14); border-color: rgba(74, 222, 128, 0.35); }
     .btn-ignore {
-      background: transparent;
-      color: #71717a;
-      border: 1px solid rgba(255, 255, 255, 0.07);
-      border-radius: 999px;
-      padding: 2px 8px;
-      font: 11px/1.4 system-ui, -apple-system, sans-serif;
-      cursor: pointer;
+      background: transparent; color: #71717a; border: 1px solid rgba(255, 255, 255, 0.07);
+      border-radius: 999px; padding: 2px 8px; font: 11px/1.4 system-ui, -apple-system, sans-serif; cursor: pointer;
     }
-    .btn-ignore:hover {
-      color: #e4e4e7;
-      background: rgba(255, 255, 255, 0.06);
-    }
+    .btn-ignore:hover { color: #e4e4e7; background: rgba(255, 255, 255, 0.06); }
     .pill {
-      position: fixed;
-      pointer-events: auto;
-      display: none;
-      align-items: center;
-      gap: 5px;
-      height: 24px;
-      padding: 0 8px 0 7px;
-      border-radius: 999px;
-      background: rgba(24, 24, 27, 0.92);
-      backdrop-filter: blur(8px);
-      -webkit-backdrop-filter: blur(8px);
-      color: #e4e4e7;
-      border: 1px solid rgba(255, 255, 255, 0.1);
-      box-shadow: 0 6px 18px rgba(0, 0, 0, 0.35);
-      font: 11px/1 system-ui, -apple-system, sans-serif;
-      cursor: pointer;
-      opacity: 0;
-      transform: scale(0.92);
-      transition: opacity 140ms ease, transform 140ms ease, background 120ms ease;
+      position: fixed; pointer-events: auto; display: none; align-items: center; gap: 5px;
+      height: 24px; padding: 0 8px 0 7px; border-radius: 999px;
+      background: rgba(24, 24, 27, 0.92); backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px);
+      color: #e4e4e7; border: 1px solid rgba(255, 255, 255, 0.1); box-shadow: 0 6px 18px rgba(0, 0, 0, 0.35);
+      font: 11px/1 system-ui, -apple-system, sans-serif; cursor: pointer;
+      opacity: 0; transform: scale(0.92); transition: opacity 140ms ease, transform 140ms ease, background 120ms ease;
     }
-    .pill.visible {
-      display: inline-flex;
-      opacity: 1;
-      transform: scale(1);
-    }
-    .pill:hover {
-      background: rgba(39, 39, 42, 0.98);
-      border-color: rgba(74, 222, 128, 0.4);
-    }
-    .pill-count {
-      color: #4ade80;
-      font-weight: 600;
-    }
-    .chevron {
-      width: 12px;
-      height: 12px;
-      stroke: currentColor;
-      fill: none;
-      stroke-width: 2;
-      stroke-linecap: round;
-      stroke-linejoin: round;
-    }
+    .pill.visible { display: inline-flex; opacity: 1; transform: scale(1); }
+    .pill:hover { background: rgba(39, 39, 42, 0.98); border-color: rgba(74, 222, 128, 0.4); }
+    .pill-count { color: #4ade80; font-weight: 600; }
+    .chevron { width: 12px; height: 12px; stroke: currentColor; fill: none; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
   `;
 
   underlineLayer = document.createElement('div');
@@ -747,31 +918,30 @@ function ensureUI() {
   uiPill.addEventListener('mousedown', (e) => {
     e.preventDefault();
     isMinimized = false;
-    if (activeEl && currentLints.length > 0) {
-      renderLints(activeEl, currentLints, lastMs);
-    }
+    if (activeEl && currentLints.length > 0) renderLints(activeEl, currentLints, lastMs);
   });
 
   shadow.append(style, underlineLayer, uiPanel, uiPill);
   document.documentElement.appendChild(uiHost);
 }
 
-function hideUI() {
+function hideUI(cancelAi = false) {
+  if (cancelAi) clearTimeout(aiTimer);
   currentLints = [];
+  aiSuggestion = null;
+  aiLoading = false;
+  aiError = '';
   if (underlineLayer) underlineLayer.textContent = '';
   if (uiPanel) uiPanel.classList.remove('visible');
   if (uiPill) uiPill.classList.remove('visible');
 }
-
 function getAnchorRect(el) {
   const rect = el.getBoundingClientRect();
   if (el.isContentEditable) {
     const sel = getSelectionFor(el);
     if (sel && sel.rangeCount > 0) {
       const caretRect = sel.getRangeAt(0).getBoundingClientRect();
-      if (caretRect.width > 0 || caretRect.height > 0) {
-        return caretRect;
-      }
+      if (caretRect.width > 0 || caretRect.height > 0) return caretRect;
     }
   }
   return rect;
@@ -817,21 +987,21 @@ function renderLints(el, lints, ms) {
 
   const text = extractText(el);
   const filtered = filterIgnoredLints(text, lints);
-
   currentLints = filtered;
   lastMs = ms;
 
-  if (filtered.length === 0) {
+  const hasAiState = Boolean(aiSuggestion || aiLoading || aiError);
+  if (filtered.length === 0 && !hasAiState) {
     hideUI();
     return;
-  }
+}
 
   ensureUI();
   renderUnderlines(el, filtered);
 
   if (isMinimized) {
     uiPanel.classList.remove('visible');
-    uiPill.innerHTML = `<span class="dot"></span><span class="pill-count">${filtered.length}</span><svg class="chevron" viewBox="0 0 24 24"><polyline points="6 9 12 15 18 9"></polyline></svg>`;
+    uiPill.innerHTML = `<span class="dot"></span><span class="pill-count">${filtered.length + (aiSuggestion ? 1 : 0)}</span><svg class="chevron" viewBox="0 0 24 24"><polyline points="6 9 12 15 18 9"></polyline></svg>`;
     uiPill.style.visibility = 'hidden';
     uiPill.classList.add('visible');
     positionTarget(el, uiPill);
@@ -880,6 +1050,55 @@ function renderLints(el, lints, ms) {
 
   header.appendChild(headerRight);
   uiPanel.appendChild(header);
+
+  if (aiLoading || aiError || aiSuggestion) {
+  const aiBox = document.createElement('div');
+  aiBox.className = 'item';
+
+  if (aiLoading) {
+    aiBox.innerHTML = `<div class="msg" style="color:#a1a1aa;">✨ Revisando com IA...</div>`;
+  } else if (aiError) {
+     const okColor =
+      aiError.startsWith('IA: texto correto') || aiError.startsWith('✨ IA corrigiu')
+    ? '#4ade80'
+    : '#fda4af';
+    aiBox.innerHTML = `<div class="msg" style="color:${okColor};">${aiError}</div>`;
+  } else if (aiSuggestion) {
+    const msg = document.createElement('div');
+    msg.className = 'msg';
+    msg.innerHTML = `<span style="color:#4ade80;font-weight:600;">✨ IA (${aiSuggestion.ms} ms):</span> `;
+    msg.appendChild(document.createTextNode(aiSuggestion.corrected));
+
+    const actions = document.createElement('div');
+    actions.className = 'actions';
+
+    const applyBtn = document.createElement('button');
+    applyBtn.className = 'btn';
+    applyBtn.textContent = 'Aplicar revisão';
+    applyBtn.addEventListener('mousedown', (e) => {
+      e.preventDefault();
+      const cur = extractText(el);
+      applySingleSpan(el, { start: 0, end: cur.length }, aiSuggestion.corrected);
+      setCaretOffset(el, aiSuggestion.corrected.length);
+      aiSuggestion = null;
+      scheduleCheck(el);
+    });
+
+    const dismissBtn = document.createElement('button');
+    dismissBtn.className = 'btn-ignore';
+    dismissBtn.textContent = 'Descartar';
+    dismissBtn.addEventListener('mousedown', (e) => {
+      e.preventDefault();
+      aiSuggestion = null;
+      renderLints(el, currentLints, lastMs);
+    });
+
+    actions.append(applyBtn, dismissBtn);
+    aiBox.append(msg, actions);
+  }
+
+  uiPanel.appendChild(aiBox);
+}
 
   for (const lint of filtered.slice(0, 4)) {
     const item = document.createElement('div');
@@ -941,9 +1160,7 @@ function scheduleCheck(el) {
   }
 
   debounceTimer = setTimeout(() => {
-    if (!isExtensionEnabledHere() || !chrome.runtime?.id || !isElementFocused(el)) {
-      return;
-    }
+    if (!isExtensionEnabledHere() || !chrome.runtime?.id || !isElementFocused(el)) return;
 
     const text = extractText(el);
     if (!text.trim() || isLikelyEnglish(text)) {
@@ -966,6 +1183,11 @@ document.addEventListener(
   (event) => {
     if (!isExtensionEnabledHere()) return;
     if (!activeEl || currentLints.length === 0) return;
+    if (event.altKey && event.key.toLowerCase() === 'i' && activeEl && settings.ai?.enabled) {
+      event.preventDefault();
+      requestAiReview(activeEl, { forceExpand: true });
+      return;
+    }
 
     const panelOpen = uiPanel?.classList.contains('visible');
     const pillOpen = uiPill?.classList.contains('visible');
@@ -984,12 +1206,7 @@ document.addEventListener(
       if (actionable.length >= 2) {
         applyAllSuggestions(activeEl, currentLints);
       } else {
-        applySuggestion(
-          activeEl,
-          actionable[0].span,
-          actionable[0].suggestions[0],
-          actionable[0].rule
-        );
+        applySuggestion(activeEl, actionable[0].span, actionable[0].suggestions[0], actionable[0].rule);
       }
     }
   },
@@ -1004,6 +1221,7 @@ document.addEventListener(
     if (target) {
       if (activeEl !== target) {
         lastAutoFix = null;
+        isMinimized = true;
         hideUI();
       }
       activeEl = target;
@@ -1019,9 +1237,7 @@ document.addEventListener(
   'focusout',
   () => {
     setTimeout(() => {
-      if (!activeEl || !isElementFocused(activeEl)) {
-        hideUI();
-      }
+      if (!activeEl || !isElementFocused(activeEl)) hideUI();
     }, 120);
   },
   true
@@ -1035,16 +1251,12 @@ document.addEventListener(
 
     const target = resolveEditableTarget(event);
     if (!target) return;
-    if (activeEl !== target) {
-      lastAutoFix = null;
-    }
+    if (activeEl !== target) lastAutoFix = null;
     activeEl = target;
 
     if (event.inputType === 'historyUndo') {
       if (lastAutoFix && lastAutoFix.el === target && Date.now() - lastAutoFix.time < 8000) {
-        for (const w of lastAutoFix.words) {
-          sessionIgnored.add(w);
-        }
+        for (const w of lastAutoFix.words) sessionIgnored.add(w);
         if (chrome.runtime?.id && lastAutoFix.fixes?.length) {
           chrome.runtime.sendMessage(
             { type: 'UNDO_CORRECTION', fixes: lastAutoFix.fixes },
@@ -1062,17 +1274,20 @@ document.addEventListener(
       const text = extractText(target);
       const caret = getCaretOffset(target);
       if (caret !== null && caret > 0 && WORD_DELIMITERS.test(text[caret - 1])) {
-        if (tryExpandShortcutOrSlang(target, text, caret)) {
-          return;
-        }
+        if (tryDoubleSpacePeriod(target, text, caret)) return;
+        if (tryExpandShortcutOrSlang(target, text, caret)) return;
         if (settings.autoCorrect) {
           runAutoCorrect(target, text, caret);
           return;
         }
+        if (applyAutoPunctuation(target, text, caret)) return;
       }
     }
 
     scheduleCheck(target);
+    aiSuggestion = null;
+    aiError = '';
+    scheduleAiCheck(target);
   },
   true
 );

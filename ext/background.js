@@ -40,6 +40,15 @@ async function loadUserCache() {
   return cachePromise;
 }
 
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area !== 'local' || !changes[CACHE_STORAGE_KEY]) return;
+  const next = changes[CACHE_STORAGE_KEY].newValue;
+  userCache = next
+    ? { wordFreq: next.wordFreq || {}, typoFreq: next.typoFreq || {} }
+    : { wordFreq: {}, typoFreq: {} };
+  cacheLoaded = true;
+});
+
 function pruneCache() {
   const words = Object.entries(userCache.wordFreq);
   if (words.length > MAX_WORDS) {
@@ -285,6 +294,128 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     userCache = { wordFreq: {}, typoFreq: {} };
     cacheLoaded = true;
     chrome.storage.local.remove([CACHE_STORAGE_KEY]).then(() => sendResponse({ ok: true }));
+    return true;
+  }
+});
+const AI_SYSTEM_PROMPT = `Você é um revisor de português brasileiro para mensagens de chat e atendimento.
+Corrija ortografia, acentuação, pontuação, crase, regência e concordância.
+Regras obrigatórias:
+- Preserve o sentido, o tom original, nomes próprios, números, links e quebras de linha.
+- Não reescreva frases que já estejam corretas e não deixe o texto artificial.
+- Responda APENAS com o texto final revisado, sem aspas, sem explicações e sem markdown.`;
+
+async function callAiReview(text, aiConfig) {
+  const cfg = aiConfig || {};
+  const url = String(cfg.baseUrl || '').trim();
+  const model = String(cfg.model || '').trim();
+  const apiKey = String(cfg.apiKey || '').trim();
+
+  if (!url || !model) {
+    throw new Error('Configure o endpoint e o modelo nas opções.');
+  }
+  if (cfg.provider !== 'ollama' && cfg.provider !== 'custom' && !apiKey) {
+    throw new Error('Informe a API Key nas configurações.');
+  }
+
+  const headers = { 'Content-Type': 'application/json' };
+  if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
+  if (cfg.provider === 'openrouter') {
+    headers['HTTP-Referer'] = 'https://harper-ptbr.local';
+    headers['X-Title'] = 'Harper PT-BR';
+  }
+
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 12000);
+  const t0 = performance.now();
+
+  try {
+    const res = await fetch(url, {
+      method: 'POST',
+      headers,
+      signal: controller.signal,
+      body: JSON.stringify({
+        model,
+        temperature: 0.1,
+        messages: [
+          { role: 'system', content: AI_SYSTEM_PROMPT },
+          { role: 'user', content: text },
+        ],
+      }),
+    });
+
+    if (!res.ok) {
+      const errText = await res.text().catch(() => '');
+      throw new Error(`HTTP ${res.status}: ${errText.slice(0, 160) || res.statusText}`);
+    }
+
+    const data = await res.json();
+    const corrected = String(data?.choices?.[0]?.message?.content || '').trim();
+    if (!corrected) throw new Error('Resposta vazia do modelo.');
+
+    return {
+      ok: true,
+      corrected,
+      changed: corrected !== text.trim(),
+      ms: (performance.now() - t0).toFixed(0),
+    };
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+async function listAiModels(aiConfig) {
+  const cfg = aiConfig || {};
+  const rawUrl = String(cfg.baseUrl || '').trim();
+  const apiKey = String(cfg.apiKey || '').trim();
+  if (!rawUrl) throw new Error('Informe o endpoint primeiro.');
+
+  const modelsUrl = rawUrl.replace(/\/chat\/completions\/?$/i, '/models');
+  const headers = {};
+  if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
+
+  const res = await fetch(modelsUrl, { headers });
+  if (!res.ok) {
+    const errText = await res.text().catch(() => '');
+    throw new Error(`HTTP ${res.status}: ${errText.slice(0, 140) || res.statusText}`);
+  }
+
+  const data = await res.json();
+  const list = Array.isArray(data?.data) ? data.data : [];
+  const allIds = list
+    .filter((m) => m && m.id && m.active !== false)
+    .map((m) => String(m.id))
+    .sort();
+
+  const chatIds = allIds.filter((id) => !/(whisper|tts|speech|embed|moderation|guard)/i.test(id));
+  return { ok: true, models: chatIds.length ? chatIds : allIds };
+}
+
+chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
+  if (msg?.type === 'AI_TEST') {
+    callAiReview('nois vai implementar isso hj mas nao deu tempo', msg.aiConfig)
+      .then((result) => sendResponse(result))
+      .catch((err) => sendResponse({ ok: false, error: err.message }));
+    return true;
+  }
+
+  if (msg?.type === 'AI_REVIEW') {
+    chrome.storage.local.get(['harperSettings'], (res) => {
+      const ai = res?.harperSettings?.ai;
+      if (!ai?.enabled) {
+        sendResponse({ ok: false, error: 'Camada de IA desativada.' });
+        return;
+      }
+      callAiReview(msg.text, ai)
+        .then((result) => sendResponse(result))
+        .catch((err) => sendResponse({ ok: false, error: err.message }));
+    });
+    return true;
+  }
+
+  if (msg?.type === 'AI_LIST_MODELS') {
+    listAiModels(msg.aiConfig)
+      .then((result) => sendResponse(result))
+      .catch((err) => sendResponse({ ok: false, error: err.message }));
     return true;
   }
 });
