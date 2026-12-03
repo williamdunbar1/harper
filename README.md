@@ -37,4 +37,29 @@ Os binários WebAssembly (`ext/pkg`) e os dados do dicionário (`ext/data`) já 
 
 1. Clone o repositório:
    ```bash
-   git clone [https://github.com/williamdunbar1/harper.git](https://github.com/williamdunbar1/harper.git)
+   git clone https://github.com/williamdunbar1/harper.git
+   cd harper
+   ```
+2. No Chrome, acesse `chrome://extensions/` e ative o **Modo do desenvolvedor** (canto superior direito).
+3. Clique em **Carregar sem compactação** e selecione a pasta `ext/` do repositório.
+
+---
+
+## Desenvolvimento e testes
+
+* **Testes do motor Rust (ortografia, linters, tokenizador e dicionário FST):**
+  ```bash
+  cargo test --all-targets
+  ```
+* **Testes da extensão JavaScript (background, content script, opções e popup):**
+  ```bash
+  node --test tests/ext.test.mjs
+  ```
+* **Recompilar o motor WebAssembly (após editar arquivos em `src/`):**
+  ```bash
+  wasm-pack build --target web --out-dir ext/pkg --no-typescript
+  ```
+* **Gerar novamente o dicionário FST (opcional):**
+  ```bash
+  cargo run --release --bin build_dict -- ext/data/pt_br.fst <arquivo1> [arquivo2 ...]
+  ```

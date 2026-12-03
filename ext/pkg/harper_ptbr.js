@@ -1,5 +1,3 @@
-/* @ts-self-types="./harper_ptbr.d.ts" */
-
 export class HarperPtBr {
     __destroy_into_raw() {
         const ptr = this.__wbg_ptr;

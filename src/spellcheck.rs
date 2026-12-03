@@ -144,14 +144,39 @@ fn match_casing(original: &str, suggestion: &str, force_capitalize: bool) -> Str
     suggestion.to_string()
 }
 
+const ENCLITICS: &[&str] = &[
+    "me", "te", "se", "o", "a", "os", "as", "lo", "la", "los", "las", "no", "na", "nos", "nas",
+    "lhe", "lhes", "vos",
+];
+
+const COMMON_PREFIXES: &[&str] = &[
+    "ex", "pre", "pré", "pos", "pós", "pro", "pró", "sub", "re", "co", "bi", "tri", "anti",
+    "auto", "mini", "semi", "super", "hiper", "inter", "intra", "ultra", "micro", "macro",
+    "multi", "neo", "vice",
+];
+
 fn is_known_word(lower: &str, dict: &Map<Vec<u8>>) -> bool {
     if dict.contains_key(lower.as_bytes()) {
         return true;
     }
     if lower.contains('-') {
         let parts: Vec<&str> = lower.split('-').collect();
-        if parts.len() >= 2 && parts.iter().all(|p| p.len() <= 3 || dict.contains_key(p.as_bytes())) {
-            return true;
+        if parts.len() >= 2 && !parts.iter().any(|p| p.is_empty()) {
+            if parts.len() == 2 && matches!(parts[1], "lo" | "la" | "los" | "las") {
+                let stem_inf = format!("{}r", fold_diacritics(parts[0]));
+                if dict.contains_key(parts[0].as_bytes()) || dict.contains_key(stem_inf.as_bytes()) {
+                    return true;
+                }
+            }
+            let all_recognized = parts.iter().all(|p| {
+                dict.contains_key(p.as_bytes())
+                    || ENCLITICS.contains(p)
+                    || COMMON_PREFIXES.contains(p)
+            });
+            let has_dict_word = parts.iter().any(|p| dict.contains_key(p.as_bytes()));
+            if all_recognized && has_dict_word {
+                return true;
+            }
         }
     }
     false
@@ -179,19 +204,45 @@ fn levenshtein_distance(a: &str, b: &str) -> usize {
 fn query_candidates(lower: &str, max_dist: usize, dict: &Map<Vec<u8>>) -> Vec<String> {
     let aut = Utf8Levenshtein::new(lower, max_dist);
     let mut stream = dict.search(aut).into_stream();
-    let mut found = Vec::new();
+
+    if max_dist <= 1 {
+        let mut found = Vec::new();
+        while let Some((key, _)) = stream.next() {
+            if let Ok(word) = std::str::from_utf8(key) {
+                if !word.contains('-') {
+                    found.push(word.to_string());
+                    if found.len() >= 500 {
+                        break;
+                    }
+                }
+            }
+        }
+        return found;
+    }
+
+    let first_char = lower.chars().next();
+    let mut same_first = Vec::new();
+    let mut others = Vec::new();
 
     while let Some((key, _)) = stream.next() {
         if let Ok(word) = std::str::from_utf8(key) {
             if !word.contains('-') {
-                found.push(word.to_string());
-                if found.len() >= 60 {
+                if word.chars().next() == first_char {
+                    if same_first.len() < 250 {
+                        same_first.push(word.to_string());
+                    }
+                } else if others.len() < 150 {
+                    others.push(word.to_string());
+                }
+                if same_first.len() >= 250 && others.len() >= 150 {
                     break;
                 }
             }
         }
     }
-    found
+
+    same_first.extend(others);
+    same_first
 }
 
 pub fn suggest_spelling(lower: &str, dict: &Map<Vec<u8>>) -> Vec<String> {
@@ -310,7 +361,7 @@ pub fn check_spelling(tokens: &[Token], dict: &Map<Vec<u8>>, skip_words: &[&str]
             continue;
         }
 
-if let Some(fixed) = common_accent_fix(&token.lower) {
+        if let Some(fixed) = common_accent_fix(&token.lower) {
             lints.push(Lint {
                 span: token.span,
                 rule: "ortografia",
@@ -320,8 +371,7 @@ if let Some(fixed) = common_accent_fix(&token.lower) {
             continue;
         }
 
-        let upper_count = token.text.chars().filter(|c| c.is_uppercase()).count();
-        if upper_count > 1 || (!token.sentence_start && upper_count == 1) {
+        if is_known_word(&token.lower, dict) {
             continue;
         }
 
@@ -329,6 +379,7 @@ if let Some(fixed) = common_accent_fix(&token.lower) {
         let suggestions: Vec<String> = raw_suggestions
             .into_iter()
             .map(|s| match_casing(&token.text, &s, token.sentence_start))
+            .filter(|s| s != &token.text)
             .collect();
 
         lints.push(Lint {
@@ -340,4 +391,80 @@ if let Some(fixed) = common_accent_fix(&token.lower) {
     }
 
     lints
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+
+    use fst::MapBuilder;
+
+    use super::*;
+    use crate::tokenizer::tokenize;
+
+    fn build_dict(words: &[&str]) -> Map<Vec<u8>> {
+        let mut sorted = BTreeSet::new();
+        for w in words {
+            sorted.insert(w.to_string());
+        }
+        let mut builder = MapBuilder::memory();
+        for w in sorted {
+            builder.insert(w.as_bytes(), 0).unwrap();
+        }
+        Map::new(builder.into_inner().unwrap()).unwrap()
+    }
+
+    #[test]
+    fn known_words_are_not_flagged_as_spelling_errors() {
+        let dict = build_dict(&["bem", "bom", "com", "dia", "tudo", "você"]);
+        let tokens = tokenize("Bom dia, tudo bem com você?", &dict);
+        let lints = check_spelling(&tokens, &dict, &[]);
+        assert!(lints.is_empty(), "Lints inesperados: {lints:?}");
+    }
+
+    #[test]
+    fn flags_typos_and_missing_accents() {
+        let dict = build_dict(&["casa", "olá", "você"]);
+        let tokens = tokenize("ola voce csa", &dict);
+        let lints = check_spelling(&tokens, &dict, &[]);
+        assert_eq!(lints.len(), 3);
+        assert_eq!(lints[0].suggestions, vec!["Olá"]);
+        assert_eq!(lints[1].suggestions, vec!["você"]);
+        assert_eq!(lints[2].suggestions, vec!["casa"]);
+    }
+
+    #[test]
+    fn handles_hyphenated_compounds_enclitics_and_rejects_invalid_pairs() {
+        let dict = build_dict(&["aluno", "amar", "chuva", "dar", "fazer", "guarda"]);
+        assert!(is_known_word("guarda-chuva", &dict));
+        assert!(is_known_word("ex-aluno", &dict));
+        assert!(is_known_word("fazê-lo", &dict));
+        assert!(is_known_word("amá-la", &dict));
+        assert!(is_known_word("dar-me", &dict));
+        assert!(!is_known_word("xyz-abc", &dict));
+        assert!(!is_known_word("abc-guarda", &dict));
+    }
+
+    #[test]
+    fn finds_late_alphabet_candidates_even_with_many_early_matches() {
+        let mut words: Vec<String> = (0..180).map(|i| format!("aa{:03}", i)).collect();
+        // Muitas palavras começando com 'a' a distância 2 de "zazzz"
+        for i in 0..170 {
+            let mut chars: Vec<char> = "aazzz".chars().collect();
+            let b0 = b'a' + (i / 26) as u8;
+            let b1 = b'a' + (i % 26) as u8;
+            chars[0] = b0 as char;
+            chars[1] = b1 as char;
+            words.push(chars.into_iter().collect());
+        }
+        words.push("zazza".to_string());
+        let refs: Vec<&str> = words.iter().map(|s| s.as_str()).collect();
+        let dict = build_dict(&refs);
+
+        let suggestions = suggest_spelling("zazzz", &dict);
+        assert!(
+            suggestions.iter().any(|s| s == "zazza"),
+            "Candidato 'zazza' não apareceu em {suggestions:?}"
+        );
+    }
 }

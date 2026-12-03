@@ -42,7 +42,7 @@ impl Engine {
         }
 
         let skip_spelling = [
-            "concerteza", "derrepente", "porisso", "apartir", "seje", "esteje",
+            "náo", "concerteza", "derrepente", "porisso", "apartir", "seje", "esteje",
             "truxe", "fasso", "embaxo", "encima", "menas",
         ];
         lints.extend(check_spelling(&tokens, &self.dict, &skip_spelling));
@@ -82,5 +82,80 @@ impl HarperPtBr {
     pub fn check(&self, text: &str) -> Result<JsValue, JsValue> {
         let lints = self.engine.analyze(text);
         serde_wasm_bindgen::to_value(&lints).map_err(|e| JsValue::from_str(&e.to_string()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn load_real_engine() -> Engine {
+        let bytes = std::fs::read("data/pt_br.fst")
+            .expect("data/pt_br.fst deve existir na raiz do repositório");
+        Engine::from_fst_bytes(bytes).expect("FST válido")
+    }
+
+    #[test]
+    fn real_dict_valid_portuguese_sentences_produce_zero_lints() {
+        let eng = load_real_engine();
+        let valid_sentences = [
+            "Bom dia, tudo bem com você?",
+            "Por que ",
+            "Para nós está ótimo.",
+            "Para eles é fácil.",
+            "Com eles vai ficar bom.",
+            "Eles haviam chegado cedo.",
+            "Mais uma vez obrigado.",
+            "Mais um detalhe importante.",
+            "Onde foi a reunião?",
+            "Onde vai ser o evento?",
+            "De hoje a 2 dias viajamos.",
+            "Acesse google.com ou teste@gmail.com hoje.",
+            "Sim\nSim",
+            "Eu\nVai dar certo.",
+            "Porque eu quis\nVocê vai?",
+            "Olá\n!",
+        ];
+
+        for sentence in valid_sentences {
+            let lints = eng.analyze(sentence);
+            assert!(
+                lints.is_empty(),
+                "Esperava 0 lints para {:?}, obteve: {:?}",
+                sentence,
+                lints
+            );
+        }
+
+        let cross_line = eng.analyze("Eu\nvai dar certo.");
+        assert_eq!(cross_line.len(), 1);
+        assert_eq!(cross_line[0].rule, "capitalizacao_frase");
+    }
+
+    #[test]
+    fn real_dict_detects_real_errors_without_duplicates() {
+        let eng = load_real_engine();
+
+        let nao = eng.analyze("náo");
+        assert_eq!(nao.len(), 1);
+        assert_eq!(nao[0].rule, "paronimos");
+        assert_eq!(nao[0].suggestions, vec!["Não"]);
+
+        let q = eng.analyze("porque voce foi?");
+        assert_eq!(q.len(), 2);
+        assert_eq!(q[0].rule, "porques");
+        assert_eq!(q[0].suggestions, vec!["Por que"]);
+        assert_eq!(q[1].rule, "ortografia");
+        assert_eq!(q[1].suggestions, vec!["você"]);
+
+        let t10 = eng.analyze("Fazem 10 anos.");
+        assert_eq!(t10.len(), 1);
+        assert_eq!(t10[0].rule, "concordancia_verbal");
+        assert_eq!(t10[0].suggestions, vec!["Faz"]);
+
+        let a10 = eng.analyze("a 10 anos");
+        assert_eq!(a10.len(), 1);
+        assert_eq!(a10[0].rule, "paronimos");
+        assert_eq!(a10[0].suggestions, vec!["Há"]);
     }
 }
