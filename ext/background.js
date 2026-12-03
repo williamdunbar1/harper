@@ -302,7 +302,8 @@ Corrija ortografia, acentuação, pontuação, crase, regência e concordância.
 Regras obrigatórias:
 - Preserve o sentido, o tom original, nomes próprios, números, links e quebras de linha.
 - Não reescreva frases que já estejam corretas e não deixe o texto artificial.
-- Responda APENAS com o texto final revisado, sem aspas, sem explicações e sem markdown.`;
+- Responda APENAS com o texto final revisado, sem aspas, sem explicações e sem markdown.
+- Preserve termos técnicos, siglas e palavras em inglês usadas no cotidiano em português (ex.: logs, bug, deploy, ticket, print, cache, link, backup, login).`;
 
 async function callAiReview(text, aiConfig) {
   const cfg = aiConfig || {};

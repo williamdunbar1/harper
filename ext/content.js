@@ -47,6 +47,66 @@ const INTRO_COMMA_PHRASES = new Set([
   'infelizmente', 'felizmente', 'atenciosamente', 'abraços',
 ]);
 
+const BUILTIN_TECH_WORDS = new Set([
+  // TI, redes, suporte e dev
+  'log', 'bug', 'debug', 'deploy', 'commit', 'push', 'pull', 'merge', 'branch',
+  'clone', 'fork', 'repo', 'build', 'lint', 'wasm', 'api', 'sdk', 'cli', 'url',
+  'dns', 'vpn', 'ssh', 'ssl', 'tls', 'tcp', 'udp', 'http', 'https', 'json',
+  'html', 'css', 'xml', 'yaml', 'sql', 'csv', 'pdf', 'png', 'jpg', 'svg',
+  'zip', 'rar', 'exe', 'apk', 'cache', 'cookie', 'token', 'auth', 'login',
+  'logout', 'signin', 'signup', 'admin', 'root', 'sudo', 'host', 'server',
+  'client', 'cloud', 'docker', 'proxy', 'ping', 'router', 'modem', 'switch',
+  'hub', 'wifi', 'lan', 'wan', 'imei', 'chip', 'gps', 'gsm', 'lte', 'apn',
+  'ota', 'firmware', 'software', 'hardware', 'driver', 'drive', 'backup',
+  'restore', 'reset', 'reboot', 'boot', 'crash', 'freeze', 'lag', 'delay',
+  'timeout', 'offline', 'online', 'status', 'uptime', 'downtime', 'error',
+  'warning', 'trace', 'stack', 'heap', 'thread', 'async', 'sync', 'hook',
+  'webhook', 'endpoint', 'payload', 'header', 'body', 'query', 'param',
+  'schema', 'script', 'snippet', 'patch', 'fix', 'hotfix', 'release', 'update',
+  'upgrade', 'downgrade', 'upload', 'download', 'setup', 'config', 'env',
+  'plugin', 'addon', 'widget', 'layout', 'design', 'grid', 'flex', 'hover',
+  'click', 'scroll', 'modal', 'popup', 'toast', 'badge', 'tooltip', 'navbar',
+  'sidebar', 'footer', 'input', 'output', 'toggle', 'dropdown', 'slider',
+  'tab', 'tag', 'flag', 'hash', 'key', 'secret', 'prompt', 'model', 'llm',
+  'bot', 'chat', 'agent', 'stream', 'batch', 'queue', 'worker', 'cron',
+  'job', 'task', 'pipeline', 'mock', 'stub', 'diff', 'cors', 'jwt', 'oauth',
+  'rest', 'crud', 'dom', 'npm', 'npx', 'yarn', 'pnpm', 'pip', 'git', 'bash',
+  'curl', 'grep', 'ftp', 'smtp', 'imap', 'dhcp', 'vlan', 'ssid', 'led',
+  'logar', 'bugar', 'printar', 'resetar', 'parear',
+
+  // Atendimento, trabalho e internet no PT-BR
+  'print', 'screen', 'screenshot', 'ticket', 'call', 'meeting', 'meet',
+  'zoom', 'teams', 'slack', 'discord', 'whatsapp', 'email', 'mail', 'inbox',
+  'spam', 'link', 'site', 'web', 'app', 'mobile', 'desktop', 'notebook',
+  'laptop', 'tablet', 'mouse', 'keyboard', 'monitor', 'headset', 'webcam',
+  'bluetooth', 'usb', 'hdmi', 'ssd', 'hdd', 'ram', 'cpu', 'gpu', 'feedback',
+  'briefing', 'deadline', 'sprint', 'daily', 'review', 'board', 'card',
+  'checklist', 'roadmap', 'milestone', 'feature', 'issue', 'lead', 'kpi',
+  'roi', 'crm', 'erp', 'saas', 'pitch', 'deck', 'slide', 'doc', 'sheet',
+  'trial', 'premium', 'vip', 'voucher', 'checkout', 'billing', 'invoice',
+  'refund', 'delivery', 'tracking', 'track', 'home', 'office', 'freelance',
+  'freela', 'budget', 'staff', 'team', 'manager', 'owner', 'user', 'guest',
+  'dev', 'tech', 'start', 'stop', 'pause', 'play', 'next', 'back', 'skip',
+  'save', 'load', 'open', 'close', 'copy', 'paste', 'undo', 'redo', 'edit',
+  'delete', 'remove', 'clear', 'clean', 'refresh', 'reload', 'search',
+  'filter', 'export', 'import', 'share', 'send', 'reply', 'forward', 'mute',
+  'pin', 'block', 'ban', 'live', 'post', 'story', 'stories', 'reel', 'reels',
+  'feed', 'bio', 'follow', 'like', 'view', 'trend', 'viral', 'hype', 'fake',
+  'spoiler', 'meme', 'troll', 'scam', 'phishing', 'gamer', 'game', 'rank',
+  'ranked', 'skin', 'drop', 'loot', 'buff', 'nerf', 'clutch', 'afk', 'brb',
+  'fps', 'ok', 'okay', 'top', 'show', 'nice', 'cool', 'sorry', 'thanks',
+]);
+
+function isBuiltinTechWord(rawWord) {
+  const w = String(rawWord || '').trim().toLowerCase();
+  if (!w) return false;
+  if (BUILTIN_TECH_WORDS.has(w)) return true;
+  // Cobre plurais em inglês (ex.: logs, bugs, prints, tickets, configs, endpoints)
+  if (w.length >= 4 && w.endsWith('s') && BUILTIN_TECH_WORDS.has(w.slice(0, -1))) return true;
+  if (w.length >= 5 && w.endsWith('es') && BUILTIN_TECH_WORDS.has(w.slice(0, -2))) return true;
+  return false;
+}
+
 const DEFAULT_SETTINGS = {
   mode: 'all',
   autoCorrect: true,
@@ -286,6 +346,8 @@ function isLikelyEnglish(text) {
 }
 
 function isProtectedSpan(text, span) {
+  const token = text.slice(span.start, span.end).trim();
+  if (isBuiltinTechWord(token)) return true;
   const prefix = text.slice(Math.max(0, span.start - 12), span.start);
   const fullWindow = text.slice(Math.max(0, span.start - 20), Math.min(text.length, span.end + 20));
   if (/https?:\/\/\S*$/i.test(prefix) || /www\.\S*$/i.test(prefix)) return true;
@@ -657,11 +719,14 @@ function filterIgnoredLints(text, lints) {
     if (isProtectedSpan(text, lint.span)) return false;
     const rawWord = text.slice(lint.span.start, lint.span.end).trim();
     const lowerWord = rawWord.toLowerCase();
+    const word = text.slice(lint.span.start, lint.span.end);
+    if (isBuiltinTechWord(word)) return false;
     if (sessionIgnored.has(lowerWord)) return false;
     if (lint.rule === 'ortografia') {
       if (ignoredWords.has(lowerWord)) return false;
       if (isLikelyProperNoun(text, lint.span, lint.suggestions)) return false;
       if (isValidVerbInflection(rawWord, lint.suggestions)) return false;
+      
     }
     return true;
   });
