@@ -86,15 +86,85 @@ const TAB_META = {
   },
 };
 
+const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+function sanitizeStringMap(raw, fallback) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return { ...fallback };
+  const out = {};
+  for (const key of Object.keys(raw)) {
+    if (!FORBIDDEN_KEYS.has(key) && typeof raw[key] === 'string') {
+      out[key] = raw[key];
+    }
+  }
+  return out;
+}
+
+function sanitizeIgnoredWords(raw) {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set();
+  const out = [];
+  for (const item of raw) {
+    if (typeof item !== 'string') continue;
+    const clean = item.trim().toLowerCase();
+    if (clean && !seen.has(clean)) {
+      seen.add(clean);
+      out.push(clean);
+    }
+  }
+  return out;
+}
+
+function sanitizeImportedCache(raw) {
+  const wordFreq = Object.create(null);
+  const typoFreq = Object.create(null);
+
+  if (raw?.wordFreq && typeof raw.wordFreq === 'object' && !Array.isArray(raw.wordFreq)) {
+    for (const k of Object.keys(raw.wordFreq)) {
+      const clean = k.trim().toLowerCase();
+      const v = raw.wordFreq[k];
+      if (clean.length >= 2 && !FORBIDDEN_KEYS.has(clean) && typeof v === 'number' && Number.isFinite(v) && v > 0) {
+        wordFreq[clean] = v;
+      }
+    }
+  }
+
+  if (raw?.typoFreq && typeof raw.typoFreq === 'object' && !Array.isArray(raw.typoFreq)) {
+    for (const origKey of Object.keys(raw.typoFreq)) {
+      const orig = origKey.trim().toLowerCase();
+      const inner = raw.typoFreq[origKey];
+      if (orig.length < 2 || FORBIDDEN_KEYS.has(orig) || !inner || typeof inner !== 'object' || Array.isArray(inner)) {
+        continue;
+      }
+      const cleanInner = Object.create(null);
+      for (const corrKey of Object.keys(inner)) {
+        const corr = corrKey.trim().toLowerCase();
+        const v = inner[corrKey];
+        if (corr.length >= 2 && !FORBIDDEN_KEYS.has(corr) && typeof v === 'number' && Number.isFinite(v) && v > 0) {
+          cleanInner[corr] = v;
+        }
+      }
+      if (Object.keys(cleanInner).length > 0) {
+        typoFreq[orig] = cleanInner;
+      }
+    }
+  }
+
+  return { wordFreq, typoFreq };
+}
+
 function mergeSettings(raw) {
   return {
     ...DEFAULT_SETTINGS,
-    ...(raw || {}),
-    disabledSites: Array.isArray(raw?.disabledSites) ? [...raw.disabledSites] : [],
-    enabledSites: Array.isArray(raw?.enabledSites) ? [...raw.enabledSites] : [],
-    shortcuts: raw?.shortcuts ? { ...raw.shortcuts } : { ...DEFAULT_SETTINGS.shortcuts },
-    slang: raw?.slang ? { ...raw.slang } : { ...BUILTIN_SLANG },
-    ai: { ...DEFAULT_SETTINGS.ai, ...(raw?.ai || {}) },
+    ...(raw && typeof raw === 'object' ? raw : {}),
+    disabledSites: Array.isArray(raw?.disabledSites)
+      ? raw.disabledSites.filter((s) => typeof s === 'string')
+      : [],
+    enabledSites: Array.isArray(raw?.enabledSites)
+      ? raw.enabledSites.filter((s) => typeof s === 'string')
+      : [],
+    shortcuts: sanitizeStringMap(raw?.shortcuts, DEFAULT_SETTINGS.shortcuts),
+    slang: sanitizeStringMap(raw?.slang, BUILTIN_SLANG),
+    ai: { ...DEFAULT_SETTINGS.ai, ...(raw?.ai && typeof raw.ai === 'object' ? raw.ai : {}) },
   };
 }
 
@@ -103,6 +173,7 @@ let ignoredWords = [];
 let userCache = { wordFreq: {}, typoFreq: {} };
 let toastTimer = null;
 let testTimer = null;
+let aiFormDirty = false;
 
 const saveToast = document.getElementById('saveToast');
 const pageTitle = document.getElementById('pageTitle');
@@ -127,8 +198,16 @@ function saveCache(msg = 'Cache atualizado') {
 function sanitizeDomain(raw) {
   let val = String(raw || '').trim().toLowerCase();
   if (!val) return '';
-  val = val.replace(/^https?:\/\//, '').split('/')[0].split('?')[0].split(':')[0].trim();
-  return /^[a-z0-9.-]+\.[a-z]{2,}$/.test(val) ? val : '';
+  val = val.replace(/^https?:\/\//, '').split(/[/?#]/)[0];
+  if (val.includes('@')) val = val.split('@').pop();
+  val = val.split(':')[0].trim();
+  if (!val) return '';
+  if (val === 'localhost') return 'localhost';
+  if (/^(?:\d{1,3}\.){3}\d{1,3}$/.test(val)) {
+    const octets = val.split('.').map(Number);
+    return octets.every((n) => n >= 0 && n <= 255) ? val : '';
+  }
+  return /^[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,}$/.test(val) ? val : '';
 }
 
 document.querySelectorAll('.nav-btn').forEach((btn) => {
@@ -311,7 +390,18 @@ function renderAll() {
 
       const main = document.createElement('div');
       main.className = 'list-row-main';
-      main.innerHTML = `<span>${item.orig}</span> <span style="color:#71717a;">→</span> <strong style="color:#4ade80;">${item.corr}</strong> <span class="tag">${item.count}×</span>`;
+      const origEl = document.createElement('span');
+      origEl.textContent = item.orig;
+      const arrowEl = document.createElement('span');
+      arrowEl.style.color = '#71717a';
+      arrowEl.textContent = '→';
+      const corrEl = document.createElement('strong');
+      corrEl.style.color = '#4ade80';
+      corrEl.textContent = item.corr;
+      const countEl = document.createElement('span');
+      countEl.className = 'tag';
+      countEl.textContent = `${item.count}×`;
+      main.append(origEl, arrowEl, corrEl, countEl);
 
       const rm = document.createElement('button');
       rm.className = 'btn';
@@ -350,7 +440,12 @@ function renderAll() {
 
       const main = document.createElement('div');
       main.className = 'list-row-main';
-      main.innerHTML = `<span>${word}</span> <span class="tag">${count}×</span>`;
+      const wordEl = document.createElement('span');
+      wordEl.textContent = word;
+      const countEl = document.createElement('span');
+      countEl.className = 'tag';
+      countEl.textContent = `${count}×`;
+      main.append(wordEl, countEl);
 
       const rm = document.createElement('button');
       rm.className = 'btn';
@@ -399,11 +494,13 @@ function renderAll() {
   const ai = settings.ai || DEFAULT_SETTINGS.ai;
   document.getElementById('optAiEnabled').checked = Boolean(ai.enabled);
   document.getElementById('optAiAutoPause').checked = Boolean(ai.autoAfterPause);
-  document.getElementById('optAiProvider').value = ai.provider || 'groq';
-  document.getElementById('optAiModel').value = ai.model || '';
-  document.getElementById('optAiKey').value = ai.apiKey || '';
-  document.getElementById('optAiBaseUrl').value = ai.baseUrl || '';
-  document.getElementById('aiKeyHint').textContent = ai.provider === 'ollama' ? '(opcional no Ollama local)' : '';
+  if (!aiFormDirty) {
+    document.getElementById('optAiProvider').value = ai.provider || 'groq';
+    document.getElementById('optAiModel').value = ai.model || '';
+    document.getElementById('optAiKey').value = ai.apiKey || '';
+    document.getElementById('optAiBaseUrl').value = ai.baseUrl || '';
+    document.getElementById('aiKeyHint').textContent = ai.provider === 'ollama' ? '(opcional no Ollama local)' : '';
+  }
   const navAi = document.getElementById('navAiStatus');
   if (navAi) {
     navAi.textContent = ai.enabled ? 'ON' : 'OFF';
@@ -458,9 +555,12 @@ document.getElementById('addSiteBtn')?.addEventListener('click', () => {
 document.getElementById('saveShortcutBtn')?.addEventListener('click', () => {
   const keyEl = document.getElementById('newShortcutKey');
   const valEl = document.getElementById('newShortcutVal');
-  const key = keyEl.value.trim().toLowerCase();
+  const key = keyEl.value.trim().toLowerCase().replace(/\s+/g, '');
   const val = valEl.value;
-  if (!key || !val) return;
+  if (!key || !val) {
+    showToast('Preencha o gatilho (sem espaços) e o texto');
+    return;
+  }
   settings.shortcuts = { ...(settings.shortcuts || {}), [key]: val };
   keyEl.value = '';
   valEl.value = '';
@@ -526,11 +626,18 @@ document.getElementById('optAiAutoPause')?.addEventListener('change', (e) => {
 });
 
 document.getElementById('optAiProvider')?.addEventListener('change', (e) => {
+  aiFormDirty = true;
   const provider = e.target.value;
   const preset = AI_PROVIDERS[provider] || AI_PROVIDERS.custom;
   document.getElementById('optAiModel').value = preset.model;
   document.getElementById('optAiBaseUrl').value = preset.url;
   document.getElementById('aiKeyHint').textContent = provider === 'ollama' ? '(opcional no Ollama local)' : '';
+});
+
+['optAiModel', 'optAiKey', 'optAiBaseUrl'].forEach((id) => {
+  document.getElementById(id)?.addEventListener('input', () => {
+    aiFormDirty = true;
+  });
 });
 
 document.getElementById('toggleAiKeyBtn')?.addEventListener('click', (e) => {
@@ -554,6 +661,7 @@ function readAiForm() {
 
 document.getElementById('saveAiBtn')?.addEventListener('click', () => {
   settings.ai = readAiForm();
+  aiFormDirty = false;
   saveSettings('Configuração de IA salva');
   renderAll();
 });
@@ -611,6 +719,7 @@ document.getElementById('fetchModelsBtn')?.addEventListener('click', () => {
 
 document.getElementById('aiModelsPicker')?.addEventListener('change', (e) => {
   if (!e.target.value) return;
+  aiFormDirty = true;
   document.getElementById('optAiModel').value = e.target.value;
 });
 
@@ -653,7 +762,14 @@ testerInput?.addEventListener('input', () => {
         row.className = 'lint-item';
         const word = text.slice(lint.span.start, lint.span.end);
         const sug = lint.suggestions?.length ? lint.suggestions.join(', ') : 'sem sugestão';
-        row.innerHTML = `<span><strong>${word}</strong> · ${lint.message}</span><span class="tag">${sug}</span>`;
+        const left = document.createElement('span');
+        const wordStrong = document.createElement('strong');
+        wordStrong.textContent = word;
+        left.append(wordStrong, document.createTextNode(` · ${lint.message}`));
+        const tag = document.createElement('span');
+        tag.className = 'tag';
+        tag.textContent = sug;
+        row.append(left, tag);
         testerResults.appendChild(row);
       }
     });
@@ -663,6 +779,12 @@ testerInput?.addEventListener('input', () => {
 // Backup e restauração
 document.getElementById('optExportBtn')?.addEventListener('click', async () => {
   const data = await chrome.storage.local.get(['harperSettings', 'ignoredWords', 'harperUserCache']);
+  if (data.harperSettings?.ai) {
+    data.harperSettings = {
+      ...data.harperSettings,
+      ai: { ...data.harperSettings.ai, apiKey: '' },
+    };
+  }
   const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
@@ -671,12 +793,6 @@ document.getElementById('optExportBtn')?.addEventListener('click', async () => {
   a.click();
   URL.revokeObjectURL(url);
   showToast('Backup baixado');
-  if (data.harperSettings?.ai) {
-    data.harperSettings = {
-      ...data.harperSettings,
-      ai: { ...data.harperSettings.ai, apiKey: '' },
-    };
-  }
 });
 
 const optImportFile = document.getElementById('optImportFile');
@@ -687,12 +803,24 @@ optImportFile?.addEventListener('change', async (e) => {
   if (!file) return;
   try {
     const parsed = JSON.parse(await file.text());
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      throw new Error('Estrutura inválida');
+    }
     const payload = {};
-    if (parsed.harperSettings) payload.harperSettings = mergeSettings(parsed.harperSettings);
-    if (Array.isArray(parsed.ignoredWords)) payload.ignoredWords = parsed.ignoredWords;
-    if (parsed.harperUserCache) payload.harperUserCache = parsed.harperUserCache;
+    if (parsed.harperSettings && typeof parsed.harperSettings === 'object' && !Array.isArray(parsed.harperSettings)) {
+      payload.harperSettings = mergeSettings(parsed.harperSettings);
+    }
+    if (Array.isArray(parsed.ignoredWords)) {
+      payload.ignoredWords = sanitizeIgnoredWords(parsed.ignoredWords);
+    }
+    if (parsed.harperUserCache && typeof parsed.harperUserCache === 'object' && !Array.isArray(parsed.harperUserCache)) {
+      payload.harperUserCache = sanitizeImportedCache(parsed.harperUserCache);
+    }
     await chrome.storage.local.set(payload);
-    if (payload.harperSettings) settings = payload.harperSettings;
+    if (payload.harperSettings) {
+      settings = payload.harperSettings;
+      aiFormDirty = false;
+    }
     if (payload.ignoredWords) ignoredWords = payload.ignoredWords;
     if (payload.harperUserCache) userCache = payload.harperUserCache;
     renderAll();
@@ -706,6 +834,7 @@ optImportFile?.addEventListener('change', async (e) => {
 document.getElementById('resetSettingsBtn')?.addEventListener('click', () => {
   if (!confirm('Restaurar todas as configurações e atalhos para o padrão?')) return;
   settings = mergeSettings();
+  aiFormDirty = false;
   saveSettings('Padrões restaurados');
   renderAll();
 });

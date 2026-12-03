@@ -67,6 +67,88 @@ fn decode_line(bytes: &[u8]) -> String {
     }
 }
 
+fn is_valid_simple_word(clean: &str) -> bool {
+    clean.chars().count() >= 2
+        && !clean.starts_with('-')
+        && !clean.ends_with('-')
+        && !clean.contains("--")
+        && clean.chars().all(|c| c.is_alphabetic() || c == '-')
+}
+
+fn parse_dict_line(trimmed: &str, lexicon: &mut BTreeMap<String, WordMeta>) {
+    if trimmed.is_empty() || trimmed.starts_with('#') {
+        return;
+    }
+
+    // Formato XML: <w f="...">palavra</w>
+    if trimmed.starts_with('<') {
+        if trimmed.starts_with("<w") && trimmed.ends_with("</w>") {
+            if let Some((_, after_open)) = trimmed.split_once('>') {
+                if let Some((word, _)) = after_open.rsplit_once('<') {
+                    let key = word.trim().to_lowercase();
+                    if !key.is_empty() && !key.contains(' ') {
+                        lexicon.entry(key).or_insert_with(WordMeta::empty);
+                    }
+                }
+            }
+        }
+        return;
+    }
+
+    let tab_parts: Vec<&str> = trimmed.split('\t').collect();
+
+    if tab_parts.len() == 2 && tab_parts[1].contains('+') {
+        // Formato MorphoBr: surface\tlemma+TAG+...
+        let key = tab_parts[0].trim().to_lowercase();
+        if !key.is_empty() {
+            let meta = parse_morphobr_tags(tab_parts[1].trim());
+            *lexicon.entry(key).or_insert_with(WordMeta::empty) |= meta;
+        }
+    } else if tab_parts.len() >= 3 {
+        // Formato LanguageTool tab: surface\tlemma\tEAGLES_TAG
+        let key = tab_parts[0].trim().to_lowercase();
+        if !key.is_empty() {
+            let meta = parse_eagles_tag(tab_parts[2].trim());
+            *lexicon.entry(key).or_insert_with(WordMeta::empty) |= meta;
+        }
+    } else if !trimmed.contains('\t') {
+        if let Some((word_part, rhs)) = trimmed.split_once('=') {
+            // Formato src-dict do LanguageTool: fazer=V;model:fazer;src: LT;
+            let key = word_part.trim().to_lowercase();
+            let tag = rhs.split(';').next().unwrap_or("").trim();
+            if !key.is_empty() && !tag.is_empty() {
+                let mut meta = parse_eagles_tag(tag);
+                if tag == "V"
+                    || tag.starts_with("VMN")
+                    || tag.starts_with("VSN")
+                    || tag.starts_with("VAN")
+                {
+                    meta |= WordMeta::VERBO | WordMeta::INFINITIVO;
+                }
+                *lexicon.entry(key).or_insert_with(WordMeta::empty) |= meta;
+            }
+        } else if !trimmed.contains(' ') && !trimmed.starts_with(|c: char| c.is_ascii_digit()) {
+            // Listas simples / hunspell .dic (ex.: guarda-chuva/N)
+            let clean = trimmed.split('/').next().unwrap_or("").trim().to_lowercase();
+            if is_valid_simple_word(&clean) {
+                lexicon.entry(clean).or_insert_with(WordMeta::empty);
+            }
+        } else {
+            // Formato FreeLing espaço: surface lemma1 TAG1 [lemma2 TAG2 ...]
+            let ws_parts: Vec<&str> = trimmed.split_whitespace().collect();
+            if ws_parts.len() >= 3 && (ws_parts.len() - 1) % 2 == 0 {
+                let key = ws_parts[0].to_lowercase();
+                if !key.is_empty() {
+                    let entry = lexicon.entry(key).or_insert_with(WordMeta::empty);
+                    for pair in ws_parts[1..].chunks(2) {
+                        *entry |= parse_eagles_tag(pair[1]);
+                    }
+                }
+            }
+        }
+    }
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = env::args().collect();
     if args.len() < 3 {
@@ -86,73 +168,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         while reader.read_until(b'\n', &mut raw)? > 0 {
             let line = decode_line(&raw);
             raw.clear();
-
-            let trimmed = line.trim();
-            if trimmed.is_empty() || trimmed.starts_with('#') {
-                continue;
-            }
-
-            // Formato XML: <w f="...">palavra</w>
-            if trimmed.starts_with('<') {
-                if trimmed.starts_with("<w") && trimmed.ends_with("</w>") {
-                    if let Some((_, after_open)) = trimmed.split_once('>') {
-                        if let Some((word, _)) = after_open.rsplit_once('<') {
-                            let key = word.trim().to_lowercase();
-                            if !key.is_empty() && !key.contains(' ') {
-                                lexicon.entry(key).or_insert_with(WordMeta::empty);
-                            }
-                        }
-                    }
-                }
-                continue;
-            }
-
-            let tab_parts: Vec<&str> = trimmed.split('\t').collect();
-
-            if let Some((word_part, rhs)) = trimmed.split_once('=') {
-                // Formato src-dict do LanguageTool: fazer=V;model:fazer;src: LT;
-                let key = word_part.trim().to_lowercase();
-                let tag = rhs.split(';').next().unwrap_or("").trim();
-                if !key.is_empty() && !tag.is_empty() {
-                    let mut meta = parse_eagles_tag(tag);
-                    if tag == "V" || tag.starts_with("VMN") || tag.starts_with("VSN") || tag.starts_with("VAN") {
-                        meta |= WordMeta::VERBO | WordMeta::INFINITIVO;
-                    }
-                    *lexicon.entry(key).or_insert_with(WordMeta::empty) |= meta;
-                }
-            } else if tab_parts.len() == 2 && tab_parts[1].contains('+') {
-                // Formato MorphoBr: surface\tlemma+TAG+...
-                let key = tab_parts[0].trim().to_lowercase();
-                if !key.is_empty() {
-                    let meta = parse_morphobr_tags(tab_parts[1].trim());
-                    *lexicon.entry(key).or_insert_with(WordMeta::empty) |= meta;
-                }
-            } else if tab_parts.len() >= 3 {
-                // Formato LanguageTool tab: surface\tlemma\tEAGLES_TAG
-                let key = tab_parts[0].trim().to_lowercase();
-                if !key.is_empty() {
-                    let meta = parse_eagles_tag(tab_parts[2].trim());
-                    *lexicon.entry(key).or_insert_with(WordMeta::empty) |= meta;
-                }
-            } else if !trimmed.contains(' ') && !trimmed.starts_with(|c: char| c.is_ascii_digit()) {
-                // Listas simples / hunspell .dic (ex.: guarda-chuva/N)
-                let clean = trimmed.split('/').next().unwrap_or("").trim().to_lowercase();
-                if clean.chars().count() >= 2 && clean.chars().all(|c| c.is_alphabetic() || c == '-') {
-                    lexicon.entry(clean).or_insert_with(WordMeta::empty);
-                }
-            } else {
-                // Formato FreeLing espaço: surface lemma1 TAG1 [lemma2 TAG2 ...]
-                let ws_parts: Vec<&str> = trimmed.split_whitespace().collect();
-                if ws_parts.len() >= 3 && (ws_parts.len() - 1) % 2 == 0 {
-                    let key = ws_parts[0].to_lowercase();
-                    if !key.is_empty() {
-                        let entry = lexicon.entry(key).or_insert_with(WordMeta::empty);
-                        for pair in ws_parts[1..].chunks(2) {
-                            *entry |= parse_eagles_tag(pair[1]);
-                        }
-                    }
-                }
-            }
+            parse_dict_line(line.trim(), &mut lexicon);
         }
         println!("Carregado: {input_path}");
     }
@@ -166,4 +182,39 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     println!("FST gerado em {output_path} com {} formas únicas.", lexicon.len());
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_tab_formats_even_if_equal_sign_is_present() {
+        let mut lex = BTreeMap::new();
+        parse_dict_line("fazer\tfazer\tVMN0000", &mut lex);
+        parse_dict_line("a=b\ta=b\tNCMS000", &mut lex);
+        parse_dict_line("carros\tcarro+N+M+PL", &mut lex);
+        parse_dict_line("cantar=V;model:cantar;src:LT;", &mut lex);
+
+        assert!(lex.get("fazer").unwrap().contains(WordMeta::VERBO | WordMeta::INFINITIVO));
+        assert!(lex.get("a=b").unwrap().contains(WordMeta::SUBSTANTIVO | WordMeta::MASCULINO));
+        assert!(lex.get("carros").unwrap().contains(WordMeta::SUBSTANTIVO | WordMeta::PLURAL));
+        assert!(lex.get("cantar").unwrap().contains(WordMeta::VERBO | WordMeta::INFINITIVO));
+    }
+
+    #[test]
+    fn rejects_invalid_hyphen_only_or_edge_hyphen_words() {
+        let mut lex = BTreeMap::new();
+        parse_dict_line("--", &mut lex);
+        parse_dict_line("-abc", &mut lex);
+        parse_dict_line("abc-", &mut lex);
+        parse_dict_line("guarda--chuva", &mut lex);
+        parse_dict_line("guarda-chuva/N", &mut lex);
+
+        assert!(!lex.contains_key("--"));
+        assert!(!lex.contains_key("-abc"));
+        assert!(!lex.contains_key("abc-"));
+        assert!(!lex.contains_key("guarda--chuva"));
+        assert!(lex.contains_key("guarda-chuva"));
+    }
 }

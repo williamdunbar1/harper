@@ -6,9 +6,30 @@ const DEFAULT_SETTINGS = {
   skipEnglish: true,
   disabledSites: [],
   enabledSites: [],
+  shortcuts: {
+    '/pix': 'Chave Pix: ',
+  },
+  ai: {
+    enabled: false,
+    autoAfterPause: false,
+    provider: 'groq',
+    model: 'llama-3.3-70b-versatile',
+    apiKey: '',
+    baseUrl: 'https://api.groq.com/openai/v1/chat/completions',
+  },
 };
 
-let settings = { ...DEFAULT_SETTINGS };
+function mergePopupSettings(raw) {
+  return {
+    ...DEFAULT_SETTINGS,
+    ...(raw || {}),
+    disabledSites: Array.isArray(raw?.disabledSites) ? raw.disabledSites : [],
+    enabledSites: Array.isArray(raw?.enabledSites) ? raw.enabledSites : [],
+    ai: { ...DEFAULT_SETTINGS.ai, ...(raw?.ai || {}) },
+  };
+}
+
+let settings = mergePopupSettings();
 let currentHost = '';
 
 const statusDot = document.getElementById('statusDot');
@@ -58,7 +79,10 @@ function render() {
   }
 
   const active = isSiteActive(currentHost);
-  siteLabel.innerHTML = `Site atual: <strong>${currentHost}</strong>`;
+  siteLabel.textContent = 'Site atual: ';
+  const siteStrong = document.createElement('strong');
+  siteStrong.textContent = currentHost;
+  siteLabel.appendChild(siteStrong);
   statusDot.className = `dot ${active ? '' : 'off'}`;
   statusBadge.textContent = active ? 'Ativo aqui' : 'Desativado';
   statusBadge.className = `badge ${active ? 'on' : 'off'}`;
@@ -84,7 +108,7 @@ modeOnlyBtn.addEventListener('click', () => {
 });
 
 aiEnabledToggle.addEventListener('change', () => {
-  settings.ai = { ...(settings.ai || {}), enabled: aiEnabledToggle.checked };
+  settings.ai = { ...DEFAULT_SETTINGS.ai, ...(settings.ai || {}), enabled: aiEnabledToggle.checked };
   saveSettings();
 });
 
@@ -119,7 +143,7 @@ toggleSiteBtn.addEventListener('click', () => {
 
 chrome.storage.onChanged.addListener((changes, area) => {
   if (area !== 'local' || !changes.harperSettings?.newValue) return;
-  settings = { ...DEFAULT_SETTINGS, ...changes.harperSettings.newValue };
+  settings = mergePopupSettings(changes.harperSettings.newValue);
   render();
 });
 
@@ -136,7 +160,7 @@ async function init() {
 
   chrome.storage.local.get(['harperSettings'], (res) => {
     if (res?.harperSettings) {
-      settings = { ...DEFAULT_SETTINGS, ...res.harperSettings };
+      settings = mergePopupSettings(res.harperSettings);
     }
     render();
   });

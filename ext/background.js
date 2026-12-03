@@ -5,6 +5,8 @@ const MAX_WORDS = 2500;
 const KEEP_WORDS = 2000;
 const MAX_TYPOS = 1000;
 const KEEP_TYPOS = 800;
+const AI_TIMEOUT_MS = 12000;
+const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
 let engine = null;
 let initPromise = null;
@@ -12,10 +14,57 @@ let cacheLoaded = false;
 let cachePromise = null;
 let saveTimer = null;
 
-let userCache = {
-  wordFreq: {},
-  typoFreq: {},
-};
+function createEmptyCache() {
+  return {
+    wordFreq: Object.create(null),
+    typoFreq: Object.create(null),
+  };
+}
+
+function fromEntriesNullProto(entries) {
+  const out = Object.create(null);
+  for (const [k, v] of entries) {
+    if (!FORBIDDEN_KEYS.has(k)) out[k] = v;
+  }
+  return out;
+}
+
+function sanitizeFreqMap(raw) {
+  const out = Object.create(null);
+  if (!raw || typeof raw !== 'object') return out;
+  for (const key of Object.keys(raw)) {
+    const clean = String(key).trim().toLowerCase();
+    const val = raw[key];
+    if (clean.length >= 2 && !FORBIDDEN_KEYS.has(clean) && typeof val === 'number' && Number.isFinite(val) && val > 0) {
+      out[clean] = (Object.hasOwn(out, clean) ? out[clean] : 0) + val;
+    }
+  }
+  return out;
+}
+
+function sanitizeTypoFreq(raw) {
+  const out = Object.create(null);
+  if (!raw || typeof raw !== 'object') return out;
+  for (const origKey of Object.keys(raw)) {
+    const orig = String(origKey).trim().toLowerCase();
+    const inner = raw[origKey];
+    if (orig.length < 2 || FORBIDDEN_KEYS.has(orig) || !inner || typeof inner !== 'object') continue;
+    const cleanInner = sanitizeFreqMap(inner);
+    if (Object.keys(cleanInner).length > 0) {
+      out[orig] = cleanInner;
+    }
+  }
+  return out;
+}
+
+function sanitizeUserCache(raw) {
+  return {
+    wordFreq: sanitizeFreqMap(raw?.wordFreq),
+    typoFreq: sanitizeTypoFreq(raw?.typoFreq),
+  };
+}
+
+let userCache = createEmptyCache();
 
 async function loadUserCache() {
   if (cacheLoaded) return userCache;
@@ -25,16 +74,15 @@ async function loadUserCache() {
     try {
       const res = await chrome.storage.local.get([CACHE_STORAGE_KEY]);
       if (res?.[CACHE_STORAGE_KEY]) {
-        userCache = {
-          wordFreq: res[CACHE_STORAGE_KEY].wordFreq || {},
-          typoFreq: res[CACHE_STORAGE_KEY].typoFreq || {},
-        };
+        userCache = sanitizeUserCache(res[CACHE_STORAGE_KEY]);
       }
+      cacheLoaded = true;
+      return userCache;
     } catch (err) {
+      cachePromise = null;
       console.warn('[Harper PT-BR] Falha ao carregar cache pessoal:', err);
+      throw err;
     }
-    cacheLoaded = true;
-    return userCache;
   })();
 
   return cachePromise;
@@ -43,9 +91,7 @@ async function loadUserCache() {
 chrome.storage.onChanged.addListener((changes, area) => {
   if (area !== 'local' || !changes[CACHE_STORAGE_KEY]) return;
   const next = changes[CACHE_STORAGE_KEY].newValue;
-  userCache = next
-    ? { wordFreq: next.wordFreq || {}, typoFreq: next.typoFreq || {} }
-    : { wordFreq: {}, typoFreq: {} };
+  userCache = next ? sanitizeUserCache(next) : createEmptyCache();
   cacheLoaded = true;
 });
 
@@ -53,7 +99,7 @@ function pruneCache() {
   const words = Object.entries(userCache.wordFreq);
   if (words.length > MAX_WORDS) {
     words.sort((a, b) => b[1] - a[1]);
-    userCache.wordFreq = Object.fromEntries(words.slice(0, KEEP_WORDS));
+    userCache.wordFreq = fromEntriesNullProto(words.slice(0, KEEP_WORDS));
   }
 
   const typos = Object.entries(userCache.typoFreq);
@@ -63,7 +109,7 @@ function pruneCache() {
       const maxB = Math.max(0, ...Object.values(b[1]));
       return maxB - maxA;
     });
-    userCache.typoFreq = Object.fromEntries(typos.slice(0, KEEP_TYPOS));
+    userCache.typoFreq = fromEntriesNullProto(typos.slice(0, KEEP_TYPOS));
   }
 }
 
@@ -77,33 +123,43 @@ function scheduleSaveCache() {
 
 function recordWord(word, weight = 1) {
   const lower = String(word || '').trim().toLowerCase();
-  if (lower.length < 2) return;
-  userCache.wordFreq[lower] = (userCache.wordFreq[lower] || 0) + weight;
+  if (lower.length < 2 || FORBIDDEN_KEYS.has(lower)) return;
+  const prev = Object.hasOwn(userCache.wordFreq, lower) ? userCache.wordFreq[lower] : 0;
+  userCache.wordFreq[lower] = prev + weight;
   scheduleSaveCache();
 }
 
 function recordCorrection(original, correction, weight = 1) {
   const origLower = String(original || '').trim().toLowerCase();
   const corrLower = String(correction || '').trim().toLowerCase();
-  if (origLower.length < 2 || corrLower.length < 2 || origLower === corrLower) return;
-
-  if (!userCache.typoFreq[origLower]) {
-    userCache.typoFreq[origLower] = {};
+  if (
+    origLower.length < 2 ||
+    corrLower.length < 2 ||
+    origLower === corrLower ||
+    FORBIDDEN_KEYS.has(origLower) ||
+    FORBIDDEN_KEYS.has(corrLower)
+  ) {
+    return;
   }
-  userCache.typoFreq[origLower][corrLower] =
-    (userCache.typoFreq[origLower][corrLower] || 0) + weight;
 
-  userCache.wordFreq[corrLower] = (userCache.wordFreq[corrLower] || 0) + weight;
+  if (!Object.hasOwn(userCache.typoFreq, origLower)) {
+    userCache.typoFreq[origLower] = Object.create(null);
+  }
+  const entry = userCache.typoFreq[origLower];
+  entry[corrLower] = (Object.hasOwn(entry, corrLower) ? entry[corrLower] : 0) + weight;
+
+  const prevWord = Object.hasOwn(userCache.wordFreq, corrLower) ? userCache.wordFreq[corrLower] : 0;
+  userCache.wordFreq[corrLower] = prevWord + weight;
   scheduleSaveCache();
 }
 
 function undoCorrection(original, correction) {
   const origLower = String(original || '').trim().toLowerCase();
   const corrLower = String(correction || '').trim().toLowerCase();
-  if (!origLower || !corrLower) return;
+  if (!origLower || !corrLower || FORBIDDEN_KEYS.has(origLower) || FORBIDDEN_KEYS.has(corrLower)) return;
 
-  const entry = userCache.typoFreq[origLower];
-  if (entry && entry[corrLower]) {
+  const entry = Object.hasOwn(userCache.typoFreq, origLower) ? userCache.typoFreq[origLower] : null;
+  if (entry && Object.hasOwn(entry, corrLower) && entry[corrLower]) {
     entry[corrLower] -= 1;
     if (entry[corrLower] <= 0) {
       delete entry[corrLower];
@@ -116,6 +172,7 @@ function undoCorrection(original, correction) {
 }
 
 function applyCasing(original, replacement, referenceSuggestion) {
+  if (!replacement) return '';
   if (
     original.length > 1 &&
     original === original.toUpperCase() &&
@@ -147,31 +204,37 @@ function prioritizeLints(text, lints) {
 
     const original = text.slice(lint.span.start, lint.span.end);
     const origLower = original.trim().toLowerCase();
-    const learnedMap = userCache.typoFreq[origLower] || {};
+    const learnedMap = Object.hasOwn(userCache.typoFreq, origLower)
+      ? userCache.typoFreq[origLower]
+      : Object.create(null);
     const baseSuggestions = Array.isArray(lint.suggestions) ? lint.suggestions : [];
     const refSuggestion = baseSuggestions[0] || '';
 
     const pool = new Map();
 
     baseSuggestions.forEach((s, idx) => {
-      const lower = s.toLowerCase();
-      if (!pool.has(lower)) {
+      const lower = String(s || '').toLowerCase();
+      if (lower && !FORBIDDEN_KEYS.has(lower) && !pool.has(lower)) {
         pool.set(lower, { lower, origIdx: idx });
       }
     });
 
     for (const [corrLower, count] of Object.entries(learnedMap)) {
-      if (count > 0 && !pool.has(corrLower)) {
+      if (corrLower && !FORBIDDEN_KEYS.has(corrLower) && count > 0 && !pool.has(corrLower)) {
         pool.set(corrLower, { lower: corrLower, origIdx: 999 });
       }
     }
 
     const ranked = Array.from(pool.values())
       .sort((a, b) => {
-        const typoDiff = (learnedMap[b.lower] || 0) - (learnedMap[a.lower] || 0);
+        const typoB = Object.hasOwn(learnedMap, b.lower) ? learnedMap[b.lower] : 0;
+        const typoA = Object.hasOwn(learnedMap, a.lower) ? learnedMap[a.lower] : 0;
+        const typoDiff = typoB - typoA;
         if (typoDiff !== 0) return typoDiff;
 
-        const freqDiff = (userCache.wordFreq[b.lower] || 0) - (userCache.wordFreq[a.lower] || 0);
+        const freqB = Object.hasOwn(userCache.wordFreq, b.lower) ? userCache.wordFreq[b.lower] : 0;
+        const freqA = Object.hasOwn(userCache.wordFreq, a.lower) ? userCache.wordFreq[a.lower] : 0;
+        const freqDiff = freqB - freqA;
         if (freqDiff !== 0) return freqDiff;
 
         return a.origIdx - b.origIdx;
@@ -188,12 +251,20 @@ async function loadEngine() {
   if (initPromise) return initPromise;
 
   initPromise = (async () => {
-    await init();
-    const res = await fetch(chrome.runtime.getURL('data/pt_br.fst'));
-    const bytes = new Uint8Array(await res.arrayBuffer());
-    engine = new HarperPtBr(bytes);
-    console.log('[Harper PT-BR] Motor WASM + FST pronto.');
-    return engine;
+    try {
+      await init();
+      const res = await fetch(chrome.runtime.getURL('data/pt_br.fst'));
+      if (!res.ok) {
+        throw new Error(`Falha ao carregar dicionário (HTTP ${res.status})`);
+      }
+      const bytes = new Uint8Array(await res.arrayBuffer());
+      engine = new HarperPtBr(bytes);
+      console.log('[Harper PT-BR] Motor WASM + FST pronto.');
+      return engine;
+    } catch (err) {
+      initPromise = null;
+      throw err;
+    }
   })();
 
   return initPromise;
@@ -217,7 +288,15 @@ chrome.commands?.onCommand.addListener(async (command) => {
   } catch (_) {}
   if (!host) return;
 
-  const defaults = { mode: 'all', autoCorrect: true, disabledSites: [], enabledSites: [] };
+  const defaults = {
+    mode: 'all',
+    autoCorrect: true,
+    autoPunctuation: true,
+    expandSlang: true,
+    skipEnglish: true,
+    disabledSites: [],
+    enabledSites: [],
+  };
   const res = await chrome.storage.local.get(['harperSettings']);
   const s = { ...defaults, ...(res?.harperSettings || {}) };
 
@@ -235,6 +314,8 @@ chrome.commands?.onCommand.addListener(async (command) => {
 });
 
 chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
+  if (!message || typeof message !== 'object') return;
+
   if (message.type === 'WARMUP') {
     Promise.all([loadEngine(), loadUserCache()])
       .then(() => sendResponse({ ok: true }))
@@ -268,32 +349,39 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
   }
 
   if (message.type === 'LEARN_CORRECTION') {
-    loadUserCache().then(() => {
-      if (message.rule === 'ortografia') {
-        recordCorrection(message.original, message.correction, message.weight || 1);
-      }
-      sendResponse({ ok: true });
-    });
+    loadUserCache()
+      .then(() => {
+        if (message.rule === 'ortografia') {
+          recordCorrection(message.original, message.correction, message.weight || 1);
+        }
+        sendResponse({ ok: true });
+      })
+      .catch((err) => sendResponse({ ok: false, error: String(err) }));
     return true;
   }
 
   if (message.type === 'UNDO_CORRECTION') {
-    loadUserCache().then(() => {
-      for (const fix of message.fixes || []) {
-        if (fix.rule === 'ortografia') {
-          undoCorrection(fix.original, fix.correction);
+    loadUserCache()
+      .then(() => {
+        for (const fix of message.fixes || []) {
+          if (fix.rule === 'ortografia') {
+            undoCorrection(fix.original, fix.correction);
+          }
         }
-      }
-      sendResponse({ ok: true });
-    });
+        sendResponse({ ok: true });
+      })
+      .catch((err) => sendResponse({ ok: false, error: String(err) }));
     return true;
   }
 
   if (message.type === 'CLEAR_USER_CACHE') {
     clearTimeout(saveTimer);
-    userCache = { wordFreq: {}, typoFreq: {} };
+    userCache = createEmptyCache();
     cacheLoaded = true;
-    chrome.storage.local.remove([CACHE_STORAGE_KEY]).then(() => sendResponse({ ok: true }));
+    chrome.storage.local
+      .remove([CACHE_STORAGE_KEY])
+      .then(() => sendResponse({ ok: true }))
+      .catch((err) => sendResponse({ ok: false, error: String(err) }));
     return true;
   }
 });
@@ -326,7 +414,7 @@ async function callAiReview(text, aiConfig) {
   }
 
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 12000);
+  const timeout = setTimeout(() => controller.abort(), AI_TIMEOUT_MS);
   const t0 = performance.now();
 
   try {
@@ -359,9 +447,25 @@ async function callAiReview(text, aiConfig) {
       changed: corrected !== text.trim(),
       ms: (performance.now() - t0).toFixed(0),
     };
+  } catch (err) {
+    if (err?.name === 'AbortError') {
+      throw new Error('Tempo limite excedido ao consultar a IA (12s).');
+    }
+    throw err;
   } finally {
     clearTimeout(timeout);
   }
+}
+
+function buildModelsUrl(rawUrl) {
+  const clean = String(rawUrl || '').trim().replace(/\/+$/, '');
+  if (/\/chat\/completions$/i.test(clean)) {
+    return clean.replace(/\/chat\/completions$/i, '/models');
+  }
+  if (/\/models$/i.test(clean)) {
+    return clean;
+  }
+  return `${clean}/models`;
 }
 
 async function listAiModels(aiConfig) {
@@ -370,25 +474,37 @@ async function listAiModels(aiConfig) {
   const apiKey = String(cfg.apiKey || '').trim();
   if (!rawUrl) throw new Error('Informe o endpoint primeiro.');
 
-  const modelsUrl = rawUrl.replace(/\/chat\/completions\/?$/i, '/models');
+  const modelsUrl = buildModelsUrl(rawUrl);
   const headers = {};
   if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
 
-  const res = await fetch(modelsUrl, { headers });
-  if (!res.ok) {
-    const errText = await res.text().catch(() => '');
-    throw new Error(`HTTP ${res.status}: ${errText.slice(0, 140) || res.statusText}`);
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), AI_TIMEOUT_MS);
+
+  try {
+    const res = await fetch(modelsUrl, { headers, signal: controller.signal });
+    if (!res.ok) {
+      const errText = await res.text().catch(() => '');
+      throw new Error(`HTTP ${res.status}: ${errText.slice(0, 140) || res.statusText}`);
+    }
+
+    const data = await res.json();
+    const list = Array.isArray(data?.data) ? data.data : [];
+    const allIds = list
+      .filter((m) => m && m.id && m.active !== false)
+      .map((m) => String(m.id))
+      .sort();
+
+    const chatIds = allIds.filter((id) => !/(whisper|tts|speech|embed|moderation|guard)/i.test(id));
+    return { ok: true, models: chatIds.length ? chatIds : allIds };
+  } catch (err) {
+    if (err?.name === 'AbortError') {
+      throw new Error('Tempo limite excedido ao listar modelos (12s).');
+    }
+    throw err;
+  } finally {
+    clearTimeout(timeout);
   }
-
-  const data = await res.json();
-  const list = Array.isArray(data?.data) ? data.data : [];
-  const allIds = list
-    .filter((m) => m && m.id && m.active !== false)
-    .map((m) => String(m.id))
-    .sort();
-
-  const chatIds = allIds.filter((id) => !/(whisper|tts|speech|embed|moderation|guard)/i.test(id));
-  return { ok: true, models: chatIds.length ? chatIds : allIds };
 }
 
 chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {

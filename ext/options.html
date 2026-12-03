@@ -721,7 +721,7 @@
       <section id="tab-ai" class="section">
         <div class="card">
           <div class="card-title">Camada de revisão por IA</div>
-          <div class="card-sub">Atua em paralelo ao WASM para concordância, crase e fluidez. Acione com <kbd>Alt + I</kbd> ou pelo botão no painel.</div>
+          <div class="card-sub">Atua em paralelo ao WASM para concordância, crase e fluidez. Acione com <kbd>Alt + I</kbd> ou automaticamente após pausa na digitação.</div>
 
           <div class="setting-row">
             <div class="setting-info">
@@ -737,7 +737,7 @@
           <div class="setting-row">
             <div class="setting-info">
               <strong>Revisar automaticamente após pausa (1,5s)</strong>
-              <span>Envia frases com 3+ palavras automaticamente quando você parar de digitar. Desligado = apenas sob demanda (<kbd>Alt + I</kbd>).</span>
+              <span>Envia frases com 2+ palavras automaticamente quando você parar de digitar. Desligado = apenas sob demanda (<kbd>Alt + I</kbd>).</span>
             </div>
             <label class="switch">
               <input id="optAiAutoPause" type="checkbox" />
@@ -763,14 +763,12 @@
               </select>
             </div>
             <div>
-              <div>
               <div class="section-desc" style="margin-bottom:4px;">Modelo</div>
               <div style="display:flex;gap:6px;">
                 <input id="optAiModel" class="input" type="text" placeholder="Ex.: llama-3.1-8b-instant" />
                 <button id="fetchModelsBtn" class="btn" type="button" title="Buscar modelos disponíveis na sua chave">Listar</button>
               </div>
               <select id="aiModelsPicker" class="input" style="display:none;margin-top:6px;"></select>
-            </div>
             </div>
           </div>
 

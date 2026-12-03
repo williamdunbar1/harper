@@ -176,3 +176,40 @@ pub fn parse_eagles_tag(tag: &str) -> WordMeta {
 
     meta
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_morphobr_tags() {
+        assert_eq!(
+            parse_morphobr_tags("carro+N+M+SG"),
+            WordMeta::SUBSTANTIVO | WordMeta::MASCULINO | WordMeta::SINGULAR
+        );
+        assert_eq!(
+            parse_morphobr_tags("fazer+V+INF+1+PL"),
+            WordMeta::VERBO | WordMeta::INFINITIVO | WordMeta::PESSOA_1 | WordMeta::PLURAL
+        );
+    }
+
+    #[test]
+    fn parses_eagles_tags() {
+        assert_eq!(
+            parse_eagles_tag("NCMS000"),
+            WordMeta::SUBSTANTIVO | WordMeta::MASCULINO | WordMeta::SINGULAR
+        );
+        assert_eq!(
+            parse_eagles_tag("VMN0000"),
+            WordMeta::VERBO | WordMeta::INFINITIVO
+        );
+        assert_eq!(
+            parse_eagles_tag("DA0FP0"),
+            WordMeta::ARTIGO | WordMeta::FEMININO | WordMeta::PLURAL
+        );
+        assert_eq!(
+            parse_eagles_tag("SPS00+DA0FS0"),
+            WordMeta::PREPOSICAO | WordMeta::ARTIGO | WordMeta::FEMININO | WordMeta::SINGULAR
+        );
+    }
+}
