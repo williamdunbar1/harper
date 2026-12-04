@@ -1,4 +1,4 @@
-const { SLANG_MAP, DEFAULT_SETTINGS, mergeSettings } = globalThis.HARPER_DEFAULTS;
+const { AI_MAX_CHARS, SLANG_MAP, DEFAULT_SETTINGS, mergeSettings } = globalThis.HARPER_DEFAULTS;
 const ALLOWED_INPUT_TYPES = new Set(['', 'text', 'search']);
 const WORD_DELIMITERS = /[\s\u00A0.,!?;:]/;
 const DEBOUNCE_MS = 220;
@@ -116,6 +116,7 @@ let sessionIgnored = new Set();
 let isComposing = false;
 let isAutoApplying = false;
 let lastAutoFix = null;
+let lastAiAutoFix = null;
 let aiTimer = null;
 let aiSuggestion = null;
 let aiLoading = false;
@@ -296,8 +297,42 @@ function isValidVerbInflection(original, suggestions) {
   return false;
 }
 
+function isSingleAdjacentTransposition(a, b) {
+  if (!a || !b || a.length !== b.length || a.length < 3) return false;
+  let i = 0;
+  while (i < a.length && a[i] === b[i]) i++;
+  if (i >= a.length - 1) return false;
+  if (a[i] !== b[i + 1] || a[i + 1] !== b[i]) return false;
+  return a.slice(i + 2) === b.slice(i + 2);
+}
+
+function isRepeatedCharCollapse(origFolded, replFolded) {
+  if (!origFolded || !replFolded || origFolded.length <= replFolded.length) return false;
+  if (origFolded[0] !== replFolded[0]) return false;
+  let i = 0;
+  let j = 0;
+  let collapsed = 0;
+  while (i < origFolded.length && j < replFolded.length) {
+    if (origFolded[i] === replFolded[j]) {
+      i++;
+      j++;
+    } else if (i > 0 && origFolded[i] === origFolded[i - 1]) {
+      i++;
+      collapsed++;
+    } else {
+      return false;
+    }
+  }
+  while (i < origFolded.length && i > 0 && origFolded[i] === origFolded[i - 1]) {
+    i++;
+    collapsed++;
+  }
+  return i === origFolded.length && j === replFolded.length && collapsed > 0;
+}
+
 function canAutoCorrectLint(text, lint) {
   if (!lint.suggestions?.length) return false;
+  if (lint.rule === 'concordancia_nominal') return false;
   if (lint.rule !== 'ortografia') return true;
 
   const original = text.slice(lint.span.start, lint.span.end).trim();
@@ -309,6 +344,9 @@ function canAutoCorrectLint(text, lint) {
 
   const origFolded = foldDiacritics(original);
   const replFolded = foldDiacritics(replacement);
+  if (isSingleAdjacentTransposition(origFolded, replFolded)) return true;
+  if (isRepeatedCharCollapse(origFolded, replFolded)) return true;
+
   if (origFolded[0] !== replFolded[0]) return false;
   if (simpleEditDistance(origFolded, replFolded) > 1) return false;
 
@@ -877,10 +915,44 @@ function runAutoCorrect(el, sentText, origCaret) {
   );
 }
 
+function restoreAiAutoFix(el) {
+  if (!lastAiAutoFix || lastAiAutoFix.el !== el) return false;
+  const snapshot = lastAiAutoFix;
+  lastAiAutoFix = null;
+  clearTimeout(aiTimer);
+  if (extractText(el) !== snapshot.applied) return false;
+
+  applySingleSpan(el, { start: 0, end: snapshot.applied.length }, snapshot.original);
+  setCaretOffset(el, snapshot.caret);
+  lastAiText = snapshot.original.trim();
+  aiSuggestion = null;
+  aiError = 'Revisão automática da IA desfeita.';
+  isMinimized = false;
+  renderLints(el, currentLints, lastMs);
+  setTimeout(() => {
+    if (aiError === 'Revisão automática da IA desfeita.') {
+      aiError = '';
+      renderLints(el, currentLints, lastMs);
+    }
+  }, 1600);
+  return true;
+}
+
 function requestAiReview(el, { forceExpand = false, autoApply = false } = {}) {
   if (!isExtensionEnabledHere() || !settings.ai?.enabled || !chrome.runtime?.id || !isElementFocused(el)) return;
 
   const sentText = extractText(el);
+  if (sentText.length > AI_MAX_CHARS) {
+    clearTimeout(aiTimer);
+    aiRequestSeq++;
+    aiLoading = false;
+    aiSuggestion = null;
+    aiError = `Texto muito longo para revisão por IA (limite de ${AI_MAX_CHARS} caracteres).`;
+    if (forceExpand) isMinimized = false;
+    renderLints(el, currentLints, lastMs);
+    return;
+  }
+
   const trimmed = sentText.trim();
   const wordCount = (trimmed.match(/[\p{L}\p{N}]+/gu) || []).length;
   if (trimmed.length < 6 || wordCount < 2 || isLikelyEnglish(trimmed)) return;
@@ -933,13 +1005,21 @@ function requestAiReview(el, { forceExpand = false, autoApply = false } = {}) {
 
     if (autoApply) {
       const cur = extractText(el);
+      const origCaret = getCaretOffset(el);
       const trailingSpace = /[ \u00A0]$/.test(cur) ? ' ' : '';
       const finalText = corrected + trailingSpace;
       applySingleSpan(el, { start: 0, end: cur.length }, finalText);
       setCaretOffset(el, finalText.length);
+      lastAiAutoFix = {
+        el,
+        original: cur,
+        applied: finalText,
+        caret: origCaret !== null ? origCaret : cur.length,
+        time: Date.now(),
+      };
       currentLints = [];
       aiSuggestion = null;
-      aiError = `✨ IA corrigiu (${res.ms} ms)`;
+      aiError = `✨ IA corrigiu (${res.ms} ms) · Ctrl+Z para desfazer`;
       isMinimized = false;
       renderLints(el, [], lastMs);
       setTimeout(() => {
@@ -947,7 +1027,7 @@ function requestAiReview(el, { forceExpand = false, autoApply = false } = {}) {
           aiError = '';
           renderLints(el, currentLints, lastMs);
         }
-      }, 1800);
+      }, 2200);
       return;
     }
 
@@ -961,9 +1041,10 @@ function scheduleAiCheck(el) {
   clearTimeout(aiTimer);
   if (!settings.ai?.enabled || !settings.ai?.autoAfterPause) return;
   aiTimer = setTimeout(() => {
-    const trimmed = extractText(el).trim();
+    const raw = extractText(el);
+    const trimmed = raw.trim();
     const words = (trimmed.match(/[\p{L}\p{N}]+/gu) || []).length;
-    if (trimmed.length >= 6 && words >= 2 && trimmed !== lastAiText) {
+    if (trimmed.length >= 6 && raw.length <= AI_MAX_CHARS && words >= 2 && trimmed !== lastAiText) {
       requestAiReview(el, { forceExpand: false, autoApply: true });
     }
   }, 1500);
@@ -1195,7 +1276,9 @@ function renderLints(el, lints, ms) {
       aiBox.appendChild(msg);
     } else if (aiError) {
       const okColor =
-        aiError.startsWith('IA: texto correto') || aiError.startsWith('✨ IA corrigiu')
+        aiError.startsWith('IA: texto correto') ||
+        aiError.startsWith('✨ IA corrigiu') ||
+        aiError.startsWith('Revisão automática da IA desfeita')
           ? '#4ade80'
           : '#fda4af';
       const msg = document.createElement('div');
@@ -1220,6 +1303,7 @@ function renderLints(el, lints, ms) {
       applyBtn.textContent = 'Aplicar revisão';
       applyBtn.addEventListener('mousedown', (e) => {
         e.preventDefault();
+        lastAiAutoFix = null;
         const cur = extractText(el);
         applySingleSpan(el, { start: 0, end: cur.length }, aiSuggestion.corrected);
         setCaretOffset(el, aiSuggestion.corrected.length);
@@ -1358,6 +1442,19 @@ document.addEventListener(
   'keydown',
   (event) => {
     if (!isExtensionEnabledHere() || !activeEl) return;
+    if (
+      (event.ctrlKey || event.metaKey) &&
+      !event.shiftKey &&
+      !event.altKey &&
+      event.key?.toLowerCase() === 'z' &&
+      lastAiAutoFix &&
+      lastAiAutoFix.el === activeEl &&
+      extractText(activeEl) === lastAiAutoFix.applied
+    ) {
+      event.preventDefault();
+      restoreAiAutoFix(activeEl);
+      return;
+    }
     if (event.altKey && event.key.toLowerCase() === 'i' && settings.ai?.enabled) {
       event.preventDefault();
       requestAiReview(activeEl, { forceExpand: true });
@@ -1398,6 +1495,7 @@ document.addEventListener(
     if (target) {
       if (activeEl !== target) {
         lastAutoFix = null;
+        lastAiAutoFix = null;
         isMinimized = true;
         hideUI(true);
       }
@@ -1432,6 +1530,19 @@ document.addEventListener(
     activeEl = target;
 
     if (event.inputType === 'historyUndo') {
+      if (lastAiAutoFix && lastAiAutoFix.el === target) {
+        const snapshot = lastAiAutoFix;
+        const curText = extractText(target);
+        if (curText === snapshot.applied) {
+          restoreAiAutoFix(target);
+          return;
+        }
+        lastAiAutoFix = null;
+        clearTimeout(aiTimer);
+        if (curText === snapshot.original) {
+          lastAiText = snapshot.original.trim();
+        }
+      }
       if (lastAutoFix && lastAutoFix.el === target && Date.now() - lastAutoFix.time < 8000) {
         for (const w of lastAutoFix.words) sessionIgnored.add(w);
         if (chrome.runtime?.id && lastAutoFix.fixes?.length) {
@@ -1446,6 +1557,7 @@ document.addEventListener(
       return;
     }
 
+    lastAiAutoFix = null;
     aiSuggestion = null;
     aiError = '';
     scheduleAiCheck(target);

@@ -4,6 +4,7 @@ const {
   AI_PROVIDERS,
   DEFAULT_SETTINGS,
   mergeSettings,
+  getOriginPermissionInfo,
 } = globalThis.HARPER_DEFAULTS;
 
 const TAB_META = {
@@ -577,16 +578,61 @@ function readAiForm() {
   };
 }
 
-document.getElementById('saveAiBtn')?.addEventListener('click', () => {
-  settings.ai = readAiForm();
+async function ensureHostPermissionForUrl(rawUrl) {
+  const trimmed = String(rawUrl || '').trim();
+  if (!trimmed) return { ok: true };
+  const info = getOriginPermissionInfo(trimmed);
+  if (!info.valid) {
+    return { ok: false, error: info.error };
+  }
+  if (info.isPreset || !chrome.permissions?.request) {
+    return { ok: true };
+  }
+  try {
+    const granted = await chrome.permissions.request({ origins: [info.originPattern] });
+    if (!granted) {
+      return {
+        ok: false,
+        error: `Permissão negada para acessar ${info.hostname}. Autorize o domínio para usar este endpoint personalizado.`,
+      };
+    }
+    return { ok: true };
+  } catch (err) {
+    return {
+      ok: false,
+      error: `Não foi possível solicitar permissão para ${info.hostname}: ${err?.message || err}`,
+    };
+  }
+}
+
+document.getElementById('saveAiBtn')?.addEventListener('click', async () => {
+  const statusEl = document.getElementById('aiTestStatus');
+  const nextAi = readAiForm();
+  const perm = await ensureHostPermissionForUrl(nextAi.baseUrl);
+  if (!perm.ok) {
+    if (statusEl) {
+      statusEl.style.color = '#fda4af';
+      statusEl.textContent = perm.error;
+    }
+    showToast('Permissão necessária');
+    return;
+  }
+  settings.ai = nextAi;
   aiFormDirty = false;
+  if (statusEl) statusEl.textContent = '';
   saveSettings('Configuração de IA salva');
   renderAll();
 });
 
-document.getElementById('testAiBtn')?.addEventListener('click', () => {
+document.getElementById('testAiBtn')?.addEventListener('click', async () => {
   const statusEl = document.getElementById('aiTestStatus');
   const aiConfig = readAiForm();
+  const perm = await ensureHostPermissionForUrl(aiConfig.baseUrl);
+  if (!perm.ok) {
+    statusEl.style.color = '#fda4af';
+    statusEl.textContent = perm.error;
+    return;
+  }
   statusEl.style.color = '#a1a1aa';
   statusEl.textContent = 'Testando modelo...';
 
@@ -601,10 +647,16 @@ document.getElementById('testAiBtn')?.addEventListener('click', () => {
   });
 });
 
-document.getElementById('fetchModelsBtn')?.addEventListener('click', () => {
+document.getElementById('fetchModelsBtn')?.addEventListener('click', async () => {
   const statusEl = document.getElementById('aiTestStatus');
   const picker = document.getElementById('aiModelsPicker');
   const aiConfig = readAiForm();
+  const perm = await ensureHostPermissionForUrl(aiConfig.baseUrl);
+  if (!perm.ok) {
+    statusEl.style.color = '#fda4af';
+    statusEl.textContent = perm.error;
+    return;
+  }
 
   statusEl.style.color = '#a1a1aa';
   statusEl.textContent = 'Buscando modelos disponíveis...';
