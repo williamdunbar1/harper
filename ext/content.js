@@ -1,13 +1,7 @@
+const { SLANG_MAP, DEFAULT_SETTINGS, mergeSettings } = globalThis.HARPER_DEFAULTS;
 const ALLOWED_INPUT_TYPES = new Set(['', 'text', 'search']);
 const WORD_DELIMITERS = /[\s\u00A0.,!?;:]/;
 const DEBOUNCE_MS = 220;
-
-const SLANG_MAP = {
-  vc: 'você', vcs: 'vocês', tb: 'também', tbm: 'também', fds: 'fim de semana',
-  qnd: 'quando', pq: 'porque', blz: 'beleza', msg: 'mensagem', flw: 'falou',
-  vlw: 'valeu', pfv: 'por favor', cmg: 'comigo', ctg: 'contigo', obg: 'obrigado',
-  hj: 'hoje', td: 'tudo', mto: 'muito', mts: 'muitos', mtas: 'muitas',
-};
 
 const EN_COMMON_WORDS = new Set([
   'the', 'and', 'you', 'your', 'for', 'with', 'this', 'that', 'have', 'from',
@@ -107,41 +101,7 @@ function isBuiltinTechWord(rawWord) {
   return false;
 }
 
-const DEFAULT_SETTINGS = {
-  mode: 'all',
-  autoCorrect: true,
-  autoPunctuation: true,
-  expandSlang: true,
-  skipEnglish: true,
-  disabledSites: [],
-  enabledSites: [],
-  shortcuts: {
-    '/pix': 'Chave Pix: ',
-  },
-  slang: { ...SLANG_MAP },
-  ai: {
-    enabled: false,
-    autoAfterPause: false,
-    provider: 'groq',
-    model: 'llama-3.3-70b-versatile',
-    apiKey: '',
-    baseUrl: 'https://api.groq.com/openai/v1/chat/completions',
-  },
-};
-
-function mergeContentSettings(raw) {
-  return {
-    ...DEFAULT_SETTINGS,
-    ...(raw || {}),
-    disabledSites: Array.isArray(raw?.disabledSites) ? raw.disabledSites : [],
-    enabledSites: Array.isArray(raw?.enabledSites) ? raw.enabledSites : [],
-    shortcuts: raw?.shortcuts ? { ...raw.shortcuts } : { ...DEFAULT_SETTINGS.shortcuts },
-    slang: raw?.slang ? { ...raw.slang } : { ...SLANG_MAP },
-    ai: { ...DEFAULT_SETTINGS.ai, ...(raw?.ai || {}) },
-  };
-}
-
-let settings = mergeContentSettings();
+let settings = mergeSettings();
 let activeEl = null;
 let debounceTimer = null;
 let uiHost = null;
@@ -191,14 +151,14 @@ try {
   if (chrome.storage?.local) {
     chrome.storage.local.get(['ignoredWords', 'harperSettings'], (res) => {
       if (Array.isArray(res?.ignoredWords)) ignoredWords = new Set(res.ignoredWords);
-      if (res?.harperSettings) settings = mergeContentSettings(res.harperSettings);
+      if (res?.harperSettings) settings = mergeSettings(res.harperSettings);
       if (!isExtensionEnabledHere()) hideUI(true);
     });
 
     chrome.storage.onChanged.addListener((changes, area) => {
       if (area !== 'local') return;
       if (changes.harperSettings?.newValue) {
-        settings = mergeContentSettings(changes.harperSettings.newValue);
+        settings = mergeSettings(changes.harperSettings.newValue);
         if (!isExtensionEnabledHere()) {
           clearTimeout(debounceTimer);
           hideUI(true);

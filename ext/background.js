@@ -1,12 +1,13 @@
+import './defaults.js';
 import init, { HarperPtBr } from './pkg/harper_ptbr.js';
 
+const { FORBIDDEN_KEYS, mergeSettings } = globalThis.HARPER_DEFAULTS;
 const CACHE_STORAGE_KEY = 'harperUserCache';
 const MAX_WORDS = 2500;
 const KEEP_WORDS = 2000;
 const MAX_TYPOS = 1000;
 const KEEP_TYPOS = 800;
 const AI_TIMEOUT_MS = 12000;
-const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
 let engine = null;
 let initPromise = null;
@@ -288,17 +289,8 @@ chrome.commands?.onCommand.addListener(async (command) => {
   } catch (_) {}
   if (!host) return;
 
-  const defaults = {
-    mode: 'all',
-    autoCorrect: true,
-    autoPunctuation: true,
-    expandSlang: true,
-    skipEnglish: true,
-    disabledSites: [],
-    enabledSites: [],
-  };
   const res = await chrome.storage.local.get(['harperSettings']);
-  const s = { ...defaults, ...(res?.harperSettings || {}) };
+  const s = mergeSettings(res?.harperSettings);
 
   if (s.mode === 'only') {
     s.enabledSites = s.enabledSites.includes(host)

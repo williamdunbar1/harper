@@ -426,10 +426,12 @@ function loadBackground({ fetchImpl, wasmImpl, initialStorage = {} } = {}) {
   const { chrome, storageData, messageListeners, commandListeners } = createChromeMock(initialStorage);
 
   let code = readExt('ext/background.js');
+  code = code.replace(/import\s+'\.\/defaults\.js';\s*/, '');
   code = code.replace(
     /import init,\s*\{\s*HarperPtBr\s*\}\s*from\s*'\.\/pkg\/harper_ptbr\.js';/,
     'const { init, HarperPtBr } = globalThis.__wasmMock;'
   );
+  code = `${readExt('ext/defaults.js')}\n${code}`;
   code += `\n;globalThis.__bg = {
     recordWord, recordCorrection, undoCorrection, applyCasing, prioritizeLints,
     loadEngine, loadUserCache, listAiModels, callAiReview, sanitizeUserCache,
@@ -507,7 +509,7 @@ function loadContent({ hostname = 'chat.exemplo.com', initialStorage = {} } = {}
   };
   sandbox.globalThis = sandbox;
 
-  let code = readExt('ext/content.js');
+  let code = `${readExt('ext/defaults.js')}\n${readExt('ext/content.js')}`;
   code += `\n;globalThis.__ct = {
     isProtectedSpan, isBuiltinTechWord, filterIgnoredLints, tryExpandShortcutOrSlang,
     getContentEditableData, getCaretOffset, resolveEditableTarget, requestAiReview,
@@ -594,7 +596,7 @@ function loadOptions({ initialStorage = {} } = {}) {
   };
   sandbox.globalThis = sandbox;
 
-  let code = readExt('ext/options.js');
+  let code = `${readExt('ext/defaults.js')}\n${readExt('ext/options.js')}`;
   code += `\n;globalThis.__opt = {
     sanitizeDomain, mergeSettings, sanitizeImportedCache, sanitizeIgnoredWords,
     renderAll,
@@ -1073,7 +1075,7 @@ test('popup.js preenche siteLabel com textContent e preserva defaults de ai', as
     document: doc,
   };
   sandbox.globalThis = sandbox;
-  vm.runInNewContext(readExt('ext/popup.js'), sandbox);
+  vm.runInNewContext(`${readExt('ext/defaults.js')}\n${readExt('ext/popup.js')}`, sandbox);
   await new Promise((r) => setTimeout(r, 10));
 
   const siteLabel = doc.getElementById('siteLabel');
