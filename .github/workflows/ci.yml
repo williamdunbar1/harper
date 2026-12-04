@@ -1,0 +1,35 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Instalar toolchain Rust e alvo WASM
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Executar testes Rust
+        run: cargo test --all-targets
+
+      - name: Verificar compilação WASM
+        run: cargo check --target wasm32-unknown-unknown --lib
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Executar testes da extensão JS
+        run: node --test tests/ext.test.mjs

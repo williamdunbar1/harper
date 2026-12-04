@@ -1,12 +1,13 @@
+import './defaults.js';
 import init, { HarperPtBr } from './pkg/harper_ptbr.js';
 
+const { FORBIDDEN_KEYS, AI_MAX_CHARS, mergeSettings, getOriginPermissionInfo } = globalThis.HARPER_DEFAULTS;
 const CACHE_STORAGE_KEY = 'harperUserCache';
 const MAX_WORDS = 2500;
 const KEEP_WORDS = 2000;
 const MAX_TYPOS = 1000;
 const KEEP_TYPOS = 800;
 const AI_TIMEOUT_MS = 12000;
-const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
 let engine = null;
 let initPromise = null;
@@ -288,17 +289,8 @@ chrome.commands?.onCommand.addListener(async (command) => {
   } catch (_) {}
   if (!host) return;
 
-  const defaults = {
-    mode: 'all',
-    autoCorrect: true,
-    autoPunctuation: true,
-    expandSlang: true,
-    skipEnglish: true,
-    disabledSites: [],
-    enabledSites: [],
-  };
   const res = await chrome.storage.local.get(['harperSettings']);
-  const s = { ...defaults, ...(res?.harperSettings || {}) };
+  const s = mergeSettings(res?.harperSettings);
 
   if (s.mode === 'only') {
     s.enabledSites = s.enabledSites.includes(host)
@@ -393,18 +385,38 @@ Regras obrigatórias:
 - Responda APENAS com o texto final revisado, sem aspas, sem explicações e sem markdown.
 - Preserve termos técnicos, siglas e palavras em inglês usadas no cotidiano em português (ex.: logs, bug, deploy, ticket, print, cache, link, backup, login).`;
 
+async function assertAiEndpointPermitted(rawUrl) {
+  const info = getOriginPermissionInfo(rawUrl);
+  if (!info.valid) {
+    throw new Error(info.error);
+  }
+  if (!info.isPreset && chrome.permissions?.contains) {
+    const granted = await chrome.permissions.contains({ origins: [info.originPattern] });
+    if (!granted) {
+      throw new Error(
+        `Sem permissão para acessar ${info.hostname}. Abra as Opções da extensão e autorize o endpoint personalizado.`
+      );
+    }
+  }
+}
+
 async function callAiReview(text, aiConfig) {
   const cfg = aiConfig || {};
   const url = String(cfg.baseUrl || '').trim();
   const model = String(cfg.model || '').trim();
   const apiKey = String(cfg.apiKey || '').trim();
+  const textStr = String(text || '');
 
+  if (textStr.length > AI_MAX_CHARS) {
+    throw new Error(`Texto muito longo para revisão por IA (limite de ${AI_MAX_CHARS} caracteres).`);
+  }
   if (!url || !model) {
     throw new Error('Configure o endpoint e o modelo nas opções.');
   }
   if (cfg.provider !== 'ollama' && cfg.provider !== 'custom' && !apiKey) {
     throw new Error('Informe a API Key nas configurações.');
   }
+  await assertAiEndpointPermitted(url);
 
   const headers = { 'Content-Type': 'application/json' };
   if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
@@ -427,7 +439,7 @@ async function callAiReview(text, aiConfig) {
         temperature: 0.1,
         messages: [
           { role: 'system', content: AI_SYSTEM_PROMPT },
-          { role: 'user', content: text },
+          { role: 'user', content: textStr },
         ],
       }),
     });
@@ -444,7 +456,7 @@ async function callAiReview(text, aiConfig) {
     return {
       ok: true,
       corrected,
-      changed: corrected !== text.trim(),
+      changed: corrected !== textStr.trim(),
       ms: (performance.now() - t0).toFixed(0),
     };
   } catch (err) {
@@ -473,6 +485,7 @@ async function listAiModels(aiConfig) {
   const rawUrl = String(cfg.baseUrl || '').trim();
   const apiKey = String(cfg.apiKey || '').trim();
   if (!rawUrl) throw new Error('Informe o endpoint primeiro.');
+  await assertAiEndpointPermitted(rawUrl);
 
   const modelsUrl = buildModelsUrl(rawUrl);
   const headers = {};

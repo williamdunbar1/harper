@@ -279,15 +279,48 @@ function createMockDocument() {
       return new MockTextNode(text, doc);
     },
     createRange() {
-      return {
-        setStart() {},
-        setEnd() {},
-        collapse() {},
-        deleteContents() {},
-        insertNode() {},
+      const range = {
+        startContainer: null,
+        startOffset: 0,
+        endContainer: null,
+        endOffset: 0,
+        setStart(node, offset) {
+          range.startContainer = node;
+          range.startOffset = offset;
+        },
+        setEnd(node, offset) {
+          range.endContainer = node;
+          range.endOffset = offset;
+        },
+        collapse(toStart = false) {
+          if (toStart) {
+            range.endContainer = range.startContainer;
+            range.endOffset = range.startOffset;
+          } else {
+            range.startContainer = range.endContainer;
+            range.startOffset = range.endOffset;
+          }
+        },
+        deleteContents() {
+          if (range.startContainer === range.endContainer && range.startContainer?.nodeType === 3) {
+            const txt = range.startContainer._text;
+            range.startContainer._text = txt.slice(0, range.startOffset) + txt.slice(range.endOffset);
+            range.endOffset = range.startOffset;
+          }
+        },
+        insertNode(newNode) {
+          if (range.startContainer?.nodeType === 3 && newNode?.nodeType === 3) {
+            const txt = range.startContainer._text;
+            const ins = newNode.textContent;
+            range.startContainer._text = txt.slice(0, range.startOffset) + ins + txt.slice(range.startOffset);
+            range.startOffset += ins.length;
+            range.endOffset = range.startOffset;
+          }
+        },
         getClientRects() { return []; },
         getBoundingClientRect() { return { top: 100, left: 100, bottom: 120, right: 200, width: 10, height: 18 }; },
       };
+      return range;
     },
     createTreeWalker(root, whatToShow) {
       const list = [];
@@ -346,12 +379,41 @@ function createMockDocument() {
   return doc;
 }
 
-function createChromeMock(initialStorage = {}) {
+function createMockSelection(node, offset) {
+  const sel = {
+    ranges: [],
+    rangeCount: 1,
+    isCollapsed: true,
+    anchorNode: node,
+    anchorOffset: offset,
+    removeAllRanges() {
+      sel.ranges = [];
+      sel.rangeCount = 0;
+      sel.anchorNode = null;
+      sel.anchorOffset = 0;
+    },
+    addRange(r) {
+      sel.ranges.push(r);
+      sel.rangeCount = sel.ranges.length;
+      sel.anchorNode = r.startContainer;
+      sel.anchorOffset = r.startOffset;
+      sel.isCollapsed = r.startContainer === r.endContainer && r.startOffset === r.endOffset;
+    },
+    getRangeAt(i) {
+      return sel.ranges[i];
+    },
+  };
+  return sel;
+}
+
+function createChromeMock(initialStorage = {}, opts = {}) {
   const storageData = { ...initialStorage };
   const storageListeners = [];
   const messageListeners = [];
   const commandListeners = [];
   const sentMessages = [];
+  const grantedOrigins = new Set(opts.grantedOrigins || []);
+  const permissionRequests = [];
 
   const chrome = {
     runtime: {
@@ -369,6 +431,24 @@ function createChromeMock(initialStorage = {}) {
         }
       },
       _nextHandler: null,
+    },
+    permissions: {
+      contains: async (req) => {
+        if (typeof opts.permissionsContainsImpl === 'function') {
+          return Boolean(await opts.permissionsContainsImpl(req));
+        }
+        return (req?.origins || []).every((o) => grantedOrigins.has(o));
+      },
+      request: async (req) => {
+        permissionRequests.push(req);
+        const granted = typeof opts.permissionsRequestImpl === 'function'
+          ? Boolean(await opts.permissionsRequestImpl(req))
+          : true;
+        if (granted) {
+          for (const o of req?.origins || []) grantedOrigins.add(o);
+        }
+        return granted;
+      },
     },
     commands: {
       onCommand: {
@@ -417,19 +497,31 @@ function createChromeMock(initialStorage = {}) {
     },
   };
 
-  return { chrome, storageData, storageListeners, messageListeners, commandListeners, sentMessages };
+  return {
+    chrome,
+    storageData,
+    storageListeners,
+    messageListeners,
+    commandListeners,
+    sentMessages,
+    grantedOrigins,
+    permissionRequests,
+  };
 }
 
 // ---------- Loaders para os módulos da extensão ----------
 
-function loadBackground({ fetchImpl, wasmImpl, initialStorage = {} } = {}) {
-  const { chrome, storageData, messageListeners, commandListeners } = createChromeMock(initialStorage);
+function loadBackground({ fetchImpl, wasmImpl, initialStorage = {}, ...chromeOpts } = {}) {
+  const { chrome, storageData, messageListeners, commandListeners, grantedOrigins } =
+    createChromeMock(initialStorage, chromeOpts);
 
   let code = readExt('ext/background.js');
+  code = code.replace(/import\s+'\.\/defaults\.js';\s*/, '');
   code = code.replace(
     /import init,\s*\{\s*HarperPtBr\s*\}\s*from\s*'\.\/pkg\/harper_ptbr\.js';/,
     'const { init, HarperPtBr } = globalThis.__wasmMock;'
   );
+  code = `${readExt('ext/defaults.js')}\n${code}`;
   code += `\n;globalThis.__bg = {
     recordWord, recordCorrection, undoCorrection, applyCasing, prioritizeLints,
     loadEngine, loadUserCache, listAiModels, callAiReview, sanitizeUserCache,
@@ -471,12 +563,21 @@ function loadBackground({ fetchImpl, wasmImpl, initialStorage = {} } = {}) {
     });
   }
 
-  return { bg: sandbox.__bg, chrome, storageData, dispatchMessage, commandListeners, messageListeners };
+  return {
+    bg: sandbox.__bg,
+    chrome,
+    storageData,
+    dispatchMessage,
+    commandListeners,
+    messageListeners,
+    grantedOrigins,
+  };
 }
 
-function loadContent({ hostname = 'chat.exemplo.com', initialStorage = {} } = {}) {
+function loadContent({ hostname = 'chat.exemplo.com', initialStorage = {}, ...chromeOpts } = {}) {
   const doc = createMockDocument();
-  const { chrome, storageData, storageListeners, sentMessages } = createChromeMock(initialStorage);
+  const { chrome, storageData, storageListeners, sentMessages } =
+    createChromeMock(initialStorage, chromeOpts);
   const windowListeners = new Map();
 
   const sandbox = {
@@ -507,14 +608,15 @@ function loadContent({ hostname = 'chat.exemplo.com', initialStorage = {} } = {}
   };
   sandbox.globalThis = sandbox;
 
-  let code = readExt('ext/content.js');
+  let code = `${readExt('ext/defaults.js')}\n${readExt('ext/content.js')}`;
   code += `\n;globalThis.__ct = {
     isProtectedSpan, isBuiltinTechWord, filterIgnoredLints, tryExpandShortcutOrSlang,
+    canAutoCorrectLint, runAutoCorrect, extractText,
     getContentEditableData, getCaretOffset, resolveEditableTarget, requestAiReview,
     scheduleCheck, renderLints, hideUI,
     getState: () => ({
       activeEl, currentLints, aiSuggestion, aiLoading, aiError, settings,
-      uiPanel, uiPill, isMinimized
+      uiPanel, uiPill, isMinimized, lastAiAutoFix, lastAiText
     }),
     setState: (patch) => {
       if ('activeEl' in patch) activeEl = patch.activeEl;
@@ -524,6 +626,8 @@ function loadContent({ hostname = 'chat.exemplo.com', initialStorage = {} } = {}
       if ('aiError' in patch) aiError = patch.aiError;
       if ('isMinimized' in patch) isMinimized = patch.isMinimized;
       if ('settings' in patch) settings = patch.settings;
+      if ('lastAiAutoFix' in patch) lastAiAutoFix = patch.lastAiAutoFix;
+      if ('lastAiText' in patch) lastAiText = patch.lastAiText;
     }
   };`;
 
@@ -531,9 +635,10 @@ function loadContent({ hostname = 'chat.exemplo.com', initialStorage = {} } = {}
   return { ct: sandbox.__ct, doc, chrome, storageData, storageListeners, sentMessages };
 }
 
-function loadOptions({ initialStorage = {} } = {}) {
+function loadOptions({ initialStorage = {}, ...chromeOpts } = {}) {
   const doc = createMockDocument();
-  const { chrome, storageData } = createChromeMock(initialStorage);
+  const { chrome, storageData, permissionRequests, grantedOrigins, sentMessages } =
+    createChromeMock(initialStorage, chromeOpts);
 
   // Cria elementos mínimos esperados por options.js
   const ids = [
@@ -579,22 +684,26 @@ function loadOptions({ initialStorage = {} } = {}) {
     }
   }
 
+  class MockURL extends URL {
+    static createObjectURL() {
+      return 'blob:mock-url';
+    }
+    static revokeObjectURL() {}
+  }
+
   const sandbox = {
     console: { log() {}, warn() {}, error() {} },
     setTimeout,
     clearTimeout,
     confirm: () => true,
     Blob: MockBlob,
-    URL: {
-      createObjectURL: () => 'blob:mock-url',
-      revokeObjectURL: () => {},
-    },
+    URL: MockURL,
     chrome,
     document: doc,
   };
   sandbox.globalThis = sandbox;
 
-  let code = readExt('ext/options.js');
+  let code = `${readExt('ext/defaults.js')}\n${readExt('ext/options.js')}`;
   code += `\n;globalThis.__opt = {
     sanitizeDomain, mergeSettings, sanitizeImportedCache, sanitizeIgnoredWords,
     renderAll,
@@ -604,7 +713,17 @@ function loadOptions({ initialStorage = {} } = {}) {
   };`;
 
   vm.runInNewContext(code, sandbox);
-  return { opt: sandbox.__opt, doc, chrome, storageData, createdBlobs, downloads };
+  return {
+    opt: sandbox.__opt,
+    doc,
+    chrome,
+    storageData,
+    createdBlobs,
+    downloads,
+    permissionRequests,
+    grantedOrigins,
+    sentMessages,
+  };
 }
 
 // ===================== TESTES: BACKGROUND.JS =====================
@@ -1073,7 +1192,7 @@ test('popup.js preenche siteLabel com textContent e preserva defaults de ai', as
     document: doc,
   };
   sandbox.globalThis = sandbox;
-  vm.runInNewContext(readExt('ext/popup.js'), sandbox);
+  vm.runInNewContext(`${readExt('ext/defaults.js')}\n${readExt('ext/popup.js')}`, sandbox);
   await new Promise((r) => setTimeout(r, 10));
 
   const siteLabel = doc.getElementById('siteLabel');
@@ -1099,4 +1218,319 @@ test('popup.html mantém #aiEnabledToggle dentro de .commands e manifest.json n�
   const optionsHtml = readExt('ext/options.html');
   assert.ok(!optionsHtml.includes('botão no painel'));
   assert.ok(optionsHtml.includes('2+ palavras'));
+  assert.ok(optionsHtml.includes('<script src="defaults.js"></script>'));
+  assert.ok(optionsHtml.includes('<kbd>Alt + I</kbd>'));
+  assert.ok(optionsHtml.includes('<kbd>Esc</kbd>'));
+});
+
+// ===================== TESTES: V1.0 FRENTES 2 & 3 =====================
+
+test('defaults.js: funciona como ES module e centraliza DEFAULT_SETTINGS e SLANG_MAP sem duplicação', async () => {
+  await import('../ext/defaults.js');
+  const d = globalThis.HARPER_DEFAULTS;
+  assert.ok(d, 'HARPER_DEFAULTS deve ser registrado no globalThis');
+  assert.equal(d.AI_MAX_CHARS, 4000);
+  assert.equal(d.SLANG_MAP.vc, 'você');
+  assert.equal(d.DEFAULT_SETTINGS.shortcuts['/pix'], 'Chave Pix: ');
+  assert.equal(d.DEFAULT_SETTINGS.ai.provider, 'groq');
+
+  for (const file of ['ext/background.js', 'ext/content.js', 'ext/options.js', 'ext/popup.js']) {
+    const src = readExt(file);
+    assert.ok(src.includes('HARPER_DEFAULTS') || src.includes('./defaults.js'), `${file} deve usar defaults.js`);
+    assert.equal(/\bconst DEFAULT_SETTINGS\s*=/.test(src), false, `${file} não deve redeclarar DEFAULT_SETTINGS`);
+    assert.equal(/\bconst (?:SLANG_MAP|BUILTIN_SLANG)\s*=/.test(src), false, `${file} não deve redeclarar SLANG_MAP`);
+  }
+});
+
+test('background: toggle-extension preserva shortcuts, slang e ai em storage vazio ou existente', async () => {
+  const empty = loadBackground();
+  await empty.commandListeners[0]('toggle-extension');
+  assert.equal(empty.storageData.harperSettings.shortcuts['/pix'], 'Chave Pix: ');
+  assert.equal(empty.storageData.harperSettings.slang.vc, 'você');
+  assert.equal(empty.storageData.harperSettings.ai.provider, 'groq');
+  assert.deepEqual(toHost(empty.storageData.harperSettings.disabledSites), ['example.com']);
+
+  const populated = loadBackground({
+    initialStorage: {
+      harperSettings: {
+        mode: 'all',
+        shortcuts: { '/assinatura': 'Atenciosamente, Ana' },
+        slang: { vc: 'você', dms: 'demais' },
+        ai: { enabled: true, provider: 'openai', model: 'gpt-4o-mini', apiKey: 'sk-test', baseUrl: 'https://api.openai.com/v1/chat/completions' },
+      },
+    },
+  });
+  await populated.commandListeners[0]('toggle-extension');
+  assert.equal(populated.storageData.harperSettings.shortcuts['/assinatura'], 'Atenciosamente, Ana');
+  assert.equal(populated.storageData.harperSettings.slang.dms, 'demais');
+  assert.equal(populated.storageData.harperSettings.ai.apiKey, 'sk-test');
+  assert.deepEqual(toHost(populated.storageData.harperSettings.disabledSites), ['example.com']);
+});
+
+test('IA: respeita limite de AI_MAX_CHARS (4000) em content.js e background.js', async () => {
+  const { ct, doc, sentMessages } = loadContent({
+    initialStorage: {
+      harperSettings: { mode: 'all', ai: { enabled: true } },
+    },
+  });
+  const ta = doc.createElement('textarea');
+  ta.value = 'palavra '.repeat(510); // > 4000 chars
+  doc.body.appendChild(ta);
+  ta.focus();
+  ct.setState({ activeEl: ta, currentLints: [] });
+
+  ct.requestAiReview(ta, { forceExpand: true });
+  assert.equal(sentMessages.some((m) => m.type === 'AI_REVIEW'), false);
+  assert.ok(ct.getState().aiError.includes('4000'));
+  assert.equal(ct.getState().uiPanel.classList.contains('visible'), true);
+
+  let fetchCalled = false;
+  const { bg, dispatchMessage } = loadBackground({
+    initialStorage: {
+      harperSettings: {
+        ai: {
+          enabled: true,
+          provider: 'groq',
+          model: 'llama-3.3-70b-versatile',
+          apiKey: 'gsk-123',
+          baseUrl: 'https://api.groq.com/openai/v1/chat/completions',
+        },
+      },
+    },
+    fetchImpl: async (url) => {
+      if (String(url).startsWith('chrome-extension://')) {
+        return { ok: true, arrayBuffer: async () => new Uint8Array([1]).buffer };
+      }
+      fetchCalled = true;
+      return { ok: true, json: async () => ({ choices: [{ message: { content: 'ok' } }] }) };
+    },
+  });
+
+  await assert.rejects(
+    () => bg.callAiReview('a'.repeat(4001), {
+      provider: 'groq',
+      model: 'llama-3.3-70b-versatile',
+      apiKey: 'gsk-123',
+      baseUrl: 'https://api.groq.com/openai/v1/chat/completions',
+    }),
+    /4000/
+  );
+  const msgRes = await dispatchMessage({ type: 'AI_REVIEW', text: 'a'.repeat(4001) });
+  assert.equal(msgRes.ok, false);
+  assert.ok(msgRes.error.includes('4000'));
+  assert.equal(fetchCalled, false);
+});
+
+test('content: Ctrl+Z desfaz revisão automática da IA (autoAfterPause) e aplicação manual mantém comportamento normal', () => {
+  const { ct, doc, chrome } = loadContent({
+    initialStorage: {
+      harperSettings: { mode: 'all', ai: { enabled: true, autoAfterPause: true } },
+    },
+  });
+
+  const ta = doc.createElement('textarea');
+  ta.value = 'nois vai resolver isso';
+  ta.setSelectionRange(ta.value.length, ta.value.length);
+  doc.body.appendChild(ta);
+  ta.focus();
+  ct.setState({ activeEl: ta });
+
+  chrome.runtime._nextHandler = (msg, cb) => {
+    if (msg.type === 'AI_REVIEW') {
+      cb({ ok: true, corrected: 'Nós vamos resolver isso.', ms: '14' });
+    }
+  };
+
+  ct.requestAiReview(ta, { autoApply: true });
+  assert.equal(ta.value, 'Nós vamos resolver isso.');
+  assert.ok(ct.getState().lastAiAutoFix);
+  assert.ok(ct.getState().aiError.includes('Ctrl+Z'));
+
+  let prevented = false;
+  doc.dispatchEvent({
+    type: 'keydown',
+    ctrlKey: true,
+    key: 'z',
+    preventDefault() { prevented = true; },
+  });
+
+  assert.equal(prevented, true);
+  assert.equal(ta.value, 'nois vai resolver isso');
+  assert.equal(ta.selectionStart, 'nois vai resolver isso'.length);
+  assert.equal(ct.getState().lastAiAutoFix, null);
+  assert.equal(ct.getState().lastAiText, 'nois vai resolver isso');
+
+  // Aplicação manual pelo botão não deve registrar lastAiAutoFix
+  ct.requestAiReview(ta, { forceExpand: true, autoApply: false });
+  const applyBtn = ct.getState().uiPanel.querySelectorAll('.btn')[0];
+  assert.ok(applyBtn, 'Botão Aplicar revisão deve existir');
+  applyBtn.dispatchEvent({ type: 'mousedown', preventDefault() {} });
+  assert.equal(ta.value, 'Nós vamos resolver isso.');
+  assert.equal(ct.getState().lastAiAutoFix, null);
+});
+
+test('permissões CWS: manifest restrito, solicitação sob demanda em options.js e checagem em background.js', async () => {
+  const manifest = JSON.parse(readExt('ext/manifest.json'));
+  assert.deepEqual(manifest.host_permissions, [
+    'https://api.groq.com/*',
+    'https://generativelanguage.googleapis.com/*',
+    'https://api.openai.com/*',
+    'https://openrouter.ai/*',
+    'http://localhost/*',
+    'http://127.0.0.1/*',
+  ]);
+  assert.deepEqual(manifest.optional_host_permissions, ['https://*/*']);
+  assert.deepEqual(manifest.content_scripts[0].js, ['defaults.js', 'content.js']);
+
+  // 1. Preset não solicita permissão opcional
+  const presetOpt = loadOptions();
+  presetOpt.doc.getElementById('optAiProvider').value = 'groq';
+  presetOpt.doc.getElementById('optAiModel').value = 'llama-3.3-70b-versatile';
+  presetOpt.doc.getElementById('optAiBaseUrl').value = 'https://api.groq.com/openai/v1/chat/completions';
+  presetOpt.doc.getElementById('saveAiBtn').click();
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(presetOpt.permissionRequests.length, 0);
+
+  // 2. Endpoint custom negado exibe mensagem clara e não salva nem envia mensagem
+  const deniedOpt = loadOptions({
+    permissionsRequestImpl: async () => false,
+  });
+  deniedOpt.doc.getElementById('optAiProvider').value = 'custom';
+  deniedOpt.doc.getElementById('optAiModel').value = 'meu-modelo';
+  deniedOpt.doc.getElementById('optAiBaseUrl').value = 'https://meu-llm.exemplo.com:8443/v1/chat/completions';
+
+  deniedOpt.doc.getElementById('saveAiBtn').click();
+  await new Promise((r) => setTimeout(r, 15));
+  assert.deepEqual(toHost(deniedOpt.permissionRequests), [{ origins: ['https://meu-llm.exemplo.com/*'] }]);
+  assert.ok(deniedOpt.doc.getElementById('aiTestStatus').textContent.includes('Permissão negada'));
+  assert.equal(deniedOpt.storageData.harperSettings, undefined);
+
+  deniedOpt.doc.getElementById('testAiBtn').click();
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(deniedOpt.sentMessages.some((m) => m.type === 'AI_TEST'), false);
+
+  deniedOpt.doc.getElementById('fetchModelsBtn').click();
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(deniedOpt.sentMessages.some((m) => m.type === 'AI_LIST_MODELS'), false);
+
+  // 3. HTTP externo é rejeitado sem chamar request
+  deniedOpt.permissionRequests.length = 0;
+  deniedOpt.doc.getElementById('optAiBaseUrl').value = 'http://api.externa.com/v1/chat/completions';
+  deniedOpt.doc.getElementById('saveAiBtn').click();
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(deniedOpt.permissionRequests.length, 0);
+  assert.ok(deniedOpt.doc.getElementById('aiTestStatus').textContent.includes('HTTPS'));
+
+  // 4. Endpoint custom concedido salva, testa e lista modelos normalmente
+  const grantedOpt = loadOptions({
+    permissionsRequestImpl: async () => true,
+  });
+  grantedOpt.chrome.runtime._nextHandler = (msg, cb) => {
+    if (msg.type === 'AI_TEST') cb({ ok: true, corrected: 'ok', ms: '10' });
+    if (msg.type === 'AI_LIST_MODELS') cb({ ok: true, models: ['custom-7b'] });
+  };
+  grantedOpt.doc.getElementById('optAiProvider').value = 'custom';
+  grantedOpt.doc.getElementById('optAiModel').value = 'custom-7b';
+  grantedOpt.doc.getElementById('optAiBaseUrl').value = 'https://meu-llm.exemplo.com/v1/chat/completions';
+  grantedOpt.doc.getElementById('saveAiBtn').click();
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(grantedOpt.storageData.harperSettings.ai.baseUrl, 'https://meu-llm.exemplo.com/v1/chat/completions');
+  grantedOpt.doc.getElementById('testAiBtn').click();
+  grantedOpt.doc.getElementById('fetchModelsBtn').click();
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(grantedOpt.sentMessages.some((m) => m.type === 'AI_TEST'), true);
+  assert.equal(grantedOpt.sentMessages.some((m) => m.type === 'AI_LIST_MODELS'), true);
+
+  // 5. Background rejeita endpoint custom se permissão não estiver concedida
+  const bgNoPerm = loadBackground({ grantedOrigins: [] });
+  await assert.rejects(
+    () => bgNoPerm.bg.callAiReview('oi tudo bem', {
+      provider: 'custom',
+      model: 'm',
+      baseUrl: 'https://meu-llm.exemplo.com/v1/chat/completions',
+    }),
+    /Sem permissão/
+  );
+  await assert.rejects(
+    () => bgNoPerm.bg.listAiModels({ baseUrl: 'https://meu-llm.exemplo.com/v1/chat/completions' }),
+    /Sem permissão/
+  );
+});
+
+test('content: autocorreção aprimorada em textarea e contenteditable com proteções mantidas', () => {
+  const { ct, doc, chrome } = loadContent();
+
+  // canAutoCorrectLint: aceita acento, transposição e repetição; bloqueia concordância nominal e nome próprio
+  assert.equal(ct.canAutoCorrectLint('informacao ', { span: { start: 0, end: 10 }, rule: 'ortografia', suggestions: ['informação'] }), true);
+  assert.equal(ct.canAutoCorrectLint('poruqe ', { span: { start: 0, end: 6 }, rule: 'ortografia', suggestions: ['porque'] }), true);
+  assert.equal(ct.canAutoCorrectLint('ocnseguir ', { span: { start: 0, end: 9 }, rule: 'ortografia', suggestions: ['conseguir'] }), true);
+  assert.equal(ct.canAutoCorrectLint('muuuuito ', { span: { start: 0, end: 8 }, rule: 'ortografia', suggestions: ['muito'] }), true);
+  assert.equal(ct.canAutoCorrectLint('passsar ', { span: { start: 0, end: 7 }, rule: 'ortografia', suggestions: ['passar'] }), true);
+  assert.equal(ct.canAutoCorrectLint('naooo ', { span: { start: 0, end: 5 }, rule: 'ortografia', suggestions: ['não'] }), true);
+  assert.equal(ct.canAutoCorrectLint('Wiliam ', { span: { start: 0, end: 6 }, rule: 'ortografia', suggestions: ['William'] }), false);
+  assert.equal(ct.canAutoCorrectLint('as problema ', { span: { start: 0, end: 11 }, rule: 'concordancia_nominal', suggestions: ['os problemas', 'o problema'] }), false);
+
+  // Fluxo real em TEXTAREA
+  const ta = doc.createElement('textarea');
+  doc.body.appendChild(ta);
+  ta.focus();
+  ct.setState({ activeEl: ta });
+
+  const mockAnalyzer = (text) => {
+    const lints = [];
+    const rules = [
+      ['poruqe', 'porque'],
+      ['muuuuito', 'muito'],
+      ['informacao', 'informação'],
+      ['deploy', 'deplor'],
+      ['Mariaa', 'Maria'],
+    ];
+    for (const [bad, good] of rules) {
+      const idx = text.indexOf(bad);
+      if (idx !== -1) {
+        lints.push({ span: { start: idx, end: idx + bad.length }, rule: 'ortografia', message: 'erro', suggestions: [good] });
+      }
+    }
+    return lints;
+  };
+  chrome.runtime._nextHandler = (msg, cb) => {
+    if (msg.type === 'ANALYZE_TEXT') cb({ ok: true, ms: '0.4', lints: mockAnalyzer(msg.text) });
+  };
+
+  ta.value = 'Eu acho poruqe ';
+  ta.setSelectionRange(15, 15);
+  ct.runAutoCorrect(ta, ta.value, 15);
+  assert.equal(ta.value, 'Eu acho porque ');
+  assert.equal(ta.selectionStart, 15);
+
+  ta.value = 'Gostei muuuuito ';
+  ta.setSelectionRange(16, 16);
+  ct.runAutoCorrect(ta, ta.value, 16);
+  assert.equal(ta.value, 'Gostei muito ');
+  assert.equal(ta.selectionStart, 13);
+
+  // Nome próprio e termo tech não devem ser autocorrigidos
+  ta.value = 'Oi Mariaa ';
+  ta.setSelectionRange(10, 10);
+  ct.runAutoCorrect(ta, ta.value, 10);
+  assert.equal(ta.value, 'Oi Mariaa ');
+
+  ta.value = 'Fazer deploy ';
+  ta.setSelectionRange(13, 13);
+  ct.runAutoCorrect(ta, ta.value, 13);
+  assert.equal(ta.value, 'Fazer deploy ');
+
+  // Fluxo real em CONTENTEDITABLE
+  const ce = doc.createElement('div');
+  ce.setAttribute('contenteditable', 'true');
+  const txtNode = doc.createTextNode('Sem informacao ');
+  ce.appendChild(txtNode);
+  doc.body.appendChild(ce);
+  ce.focus();
+  doc._selection = createMockSelection(txtNode, 15);
+  ct.setState({ activeEl: ce });
+
+  ct.runAutoCorrect(ce, 'Sem informacao ', 15);
+  assert.equal(ct.extractText(ce), 'Sem informação ');
+  assert.equal(ct.getCaretOffset(ce), 15);
 });

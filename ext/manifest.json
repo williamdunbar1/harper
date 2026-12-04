@@ -5,9 +5,15 @@
   "description": "Corretor ortográfico e gramatical offline em Rust + WebAssembly para português.",
   "permissions": ["storage", "activeTab"],
   "host_permissions": [
-    "https://*/*",
+    "https://api.groq.com/*",
+    "https://generativelanguage.googleapis.com/*",
+    "https://api.openai.com/*",
+    "https://openrouter.ai/*",
     "http://localhost/*",
     "http://127.0.0.1/*"
+  ],
+  "optional_host_permissions": [
+    "https://*/*"
   ],
   "icons": {
     "16": "icons/icon16.png",
@@ -49,7 +55,7 @@
       "all_frames": true,
       "match_about_blank": true,
       "match_origin_as_fallback": true,
-      "js": ["content.js"],
+      "js": ["defaults.js", "content.js"],
       "run_at": "document_idle"
     }
   ]

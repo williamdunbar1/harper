@@ -1,63 +1,11 @@
-const BUILTIN_SLANG = {
-  vc: 'você', vcs: 'vocês', tb: 'também', tbm: 'também', fds: 'fim de semana',
-  qnd: 'quando', pq: 'porque', blz: 'beleza', msg: 'mensagem', flw: 'falou',
-  vlw: 'valeu', pfv: 'por favor', cmg: 'comigo', ctg: 'contigo', obg: 'obrigado',
-  hj: 'hoje', td: 'tudo', mto: 'muito', mts: 'muitos', mtas: 'muitas',
-};
-const AI_PROVIDERS = {
-  groq: {
-    url: 'https://api.groq.com/openai/v1/chat/completions',
-    model: 'llama-3.3-70b-versatile',
-    needsKey: true,
-  },
-  gemini: {
-    url: 'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions',
-    model: 'gemini-2.5-flash',
-    needsKey: true,
-  },
-  openai: {
-    url: 'https://api.openai.com/v1/chat/completions',
-    model: 'gpt-4o-mini',
-    needsKey: true,
-  },
-  openrouter: {
-    url: 'https://openrouter.ai/api/v1/chat/completions',
-    model: 'google/gemini-2.5-flash',
-    needsKey: true,
-  },
-  ollama: {
-    url: 'http://localhost:11434/v1/chat/completions',
-    model: 'qwen2.5:7b',
-    needsKey: false,
-  },
-  custom: {
-    url: '',
-    model: '',
-    needsKey: false,
-  },
-};
-
-const DEFAULT_SETTINGS = {
-  mode: 'all',
-  autoCorrect: true,
-  autoPunctuation: true,
-  expandSlang: true,
-  skipEnglish: true,
-  disabledSites: [],
-  enabledSites: [],
-  shortcuts: {
-    '/pix': 'Chave Pix: ',
-  },
-  slang: { ...BUILTIN_SLANG },
-  ai: {
-    enabled: false,
-    autoAfterPause: false,
-    provider: 'groq',
-    model: 'llama-3.3-70b-versatile',
-    apiKey: '',
-    baseUrl: 'https://api.groq.com/openai/v1/chat/completions',
-  },
-};
+const {
+  FORBIDDEN_KEYS,
+  SLANG_MAP: BUILTIN_SLANG,
+  AI_PROVIDERS,
+  DEFAULT_SETTINGS,
+  mergeSettings,
+  getOriginPermissionInfo,
+} = globalThis.HARPER_DEFAULTS;
 
 const TAB_META = {
   general: {
@@ -85,19 +33,6 @@ const TAB_META = {
     desc: 'Revisão contextual opcional via API externa ou modelo local.',
   },
 };
-
-const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
-
-function sanitizeStringMap(raw, fallback) {
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return { ...fallback };
-  const out = {};
-  for (const key of Object.keys(raw)) {
-    if (!FORBIDDEN_KEYS.has(key) && typeof raw[key] === 'string') {
-      out[key] = raw[key];
-    }
-  }
-  return out;
-}
 
 function sanitizeIgnoredWords(raw) {
   if (!Array.isArray(raw)) return [];
@@ -150,22 +85,6 @@ function sanitizeImportedCache(raw) {
   }
 
   return { wordFreq, typoFreq };
-}
-
-function mergeSettings(raw) {
-  return {
-    ...DEFAULT_SETTINGS,
-    ...(raw && typeof raw === 'object' ? raw : {}),
-    disabledSites: Array.isArray(raw?.disabledSites)
-      ? raw.disabledSites.filter((s) => typeof s === 'string')
-      : [],
-    enabledSites: Array.isArray(raw?.enabledSites)
-      ? raw.enabledSites.filter((s) => typeof s === 'string')
-      : [],
-    shortcuts: sanitizeStringMap(raw?.shortcuts, DEFAULT_SETTINGS.shortcuts),
-    slang: sanitizeStringMap(raw?.slang, BUILTIN_SLANG),
-    ai: { ...DEFAULT_SETTINGS.ai, ...(raw?.ai && typeof raw.ai === 'object' ? raw.ai : {}) },
-  };
 }
 
 let settings = mergeSettings();
@@ -659,16 +578,61 @@ function readAiForm() {
   };
 }
 
-document.getElementById('saveAiBtn')?.addEventListener('click', () => {
-  settings.ai = readAiForm();
+async function ensureHostPermissionForUrl(rawUrl) {
+  const trimmed = String(rawUrl || '').trim();
+  if (!trimmed) return { ok: true };
+  const info = getOriginPermissionInfo(trimmed);
+  if (!info.valid) {
+    return { ok: false, error: info.error };
+  }
+  if (info.isPreset || !chrome.permissions?.request) {
+    return { ok: true };
+  }
+  try {
+    const granted = await chrome.permissions.request({ origins: [info.originPattern] });
+    if (!granted) {
+      return {
+        ok: false,
+        error: `Permissão negada para acessar ${info.hostname}. Autorize o domínio para usar este endpoint personalizado.`,
+      };
+    }
+    return { ok: true };
+  } catch (err) {
+    return {
+      ok: false,
+      error: `Não foi possível solicitar permissão para ${info.hostname}: ${err?.message || err}`,
+    };
+  }
+}
+
+document.getElementById('saveAiBtn')?.addEventListener('click', async () => {
+  const statusEl = document.getElementById('aiTestStatus');
+  const nextAi = readAiForm();
+  const perm = await ensureHostPermissionForUrl(nextAi.baseUrl);
+  if (!perm.ok) {
+    if (statusEl) {
+      statusEl.style.color = '#fda4af';
+      statusEl.textContent = perm.error;
+    }
+    showToast('Permissão necessária');
+    return;
+  }
+  settings.ai = nextAi;
   aiFormDirty = false;
+  if (statusEl) statusEl.textContent = '';
   saveSettings('Configuração de IA salva');
   renderAll();
 });
 
-document.getElementById('testAiBtn')?.addEventListener('click', () => {
+document.getElementById('testAiBtn')?.addEventListener('click', async () => {
   const statusEl = document.getElementById('aiTestStatus');
   const aiConfig = readAiForm();
+  const perm = await ensureHostPermissionForUrl(aiConfig.baseUrl);
+  if (!perm.ok) {
+    statusEl.style.color = '#fda4af';
+    statusEl.textContent = perm.error;
+    return;
+  }
   statusEl.style.color = '#a1a1aa';
   statusEl.textContent = 'Testando modelo...';
 
@@ -683,10 +647,16 @@ document.getElementById('testAiBtn')?.addEventListener('click', () => {
   });
 });
 
-document.getElementById('fetchModelsBtn')?.addEventListener('click', () => {
+document.getElementById('fetchModelsBtn')?.addEventListener('click', async () => {
   const statusEl = document.getElementById('aiTestStatus');
   const picker = document.getElementById('aiModelsPicker');
   const aiConfig = readAiForm();
+  const perm = await ensureHostPermissionForUrl(aiConfig.baseUrl);
+  if (!perm.ok) {
+    statusEl.style.color = '#fda4af';
+    statusEl.textContent = perm.error;
+    return;
+  }
 
   statusEl.style.color = '#a1a1aa';
   statusEl.textContent = 'Buscando modelos disponíveis...';

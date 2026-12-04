@@ -1,35 +1,6 @@
-const DEFAULT_SETTINGS = {
-  mode: 'all',
-  autoCorrect: true,
-  autoPunctuation: true,
-  expandSlang: true,
-  skipEnglish: true,
-  disabledSites: [],
-  enabledSites: [],
-  shortcuts: {
-    '/pix': 'Chave Pix: ',
-  },
-  ai: {
-    enabled: false,
-    autoAfterPause: false,
-    provider: 'groq',
-    model: 'llama-3.3-70b-versatile',
-    apiKey: '',
-    baseUrl: 'https://api.groq.com/openai/v1/chat/completions',
-  },
-};
+const { DEFAULT_SETTINGS, mergeSettings } = globalThis.HARPER_DEFAULTS;
 
-function mergePopupSettings(raw) {
-  return {
-    ...DEFAULT_SETTINGS,
-    ...(raw || {}),
-    disabledSites: Array.isArray(raw?.disabledSites) ? raw.disabledSites : [],
-    enabledSites: Array.isArray(raw?.enabledSites) ? raw.enabledSites : [],
-    ai: { ...DEFAULT_SETTINGS.ai, ...(raw?.ai || {}) },
-  };
-}
-
-let settings = mergePopupSettings();
+let settings = mergeSettings();
 let currentHost = '';
 
 const statusDot = document.getElementById('statusDot');
@@ -143,7 +114,7 @@ toggleSiteBtn.addEventListener('click', () => {
 
 chrome.storage.onChanged.addListener((changes, area) => {
   if (area !== 'local' || !changes.harperSettings?.newValue) return;
-  settings = mergePopupSettings(changes.harperSettings.newValue);
+  settings = mergeSettings(changes.harperSettings.newValue);
   render();
 });
 
@@ -160,7 +131,7 @@ async function init() {
 
   chrome.storage.local.get(['harperSettings'], (res) => {
     if (res?.harperSettings) {
-      settings = mergePopupSettings(res.harperSettings);
+      settings = mergeSettings(res.harperSettings);
     }
     render();
   });

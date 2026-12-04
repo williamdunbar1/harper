@@ -60,6 +60,17 @@ Os binários WebAssembly (`ext/pkg`) e os dados do dicionário (`ext/data`) já 
   wasm-pack build --target web --out-dir ext/pkg --no-typescript
   ```
 * **Gerar novamente o dicionário FST (opcional):**
+  O arquivo `ext/data/pt_br.fst` é o único FST do repositório (usado pela extensão e pelos testes Rust). Caso queira reconstruí-lo do zero, baixe localmente as fontes lexicais oficiais (não versionadas como submódulos para manter o clone limpo):
+  - **MorphoBr:** https://github.com/LR-POR/MorphoBr
+  - **LanguageTool `portuguese-pos-dict`:** https://github.com/languagetool-org/portuguese-pos-dict
+
+  Em seguida, execute:
   ```bash
   cargo run --release --bin build_dict -- ext/data/pt_br.fst <arquivo1> [arquivo2 ...]
   ```
+
+---
+
+## Licença
+
+Distribuído sob a licença [MIT](LICENSE).
