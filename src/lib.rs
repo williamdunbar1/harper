@@ -90,8 +90,8 @@ mod tests {
     use super::*;
 
     fn load_real_engine() -> Engine {
-        let bytes = std::fs::read("data/pt_br.fst")
-            .expect("data/pt_br.fst deve existir na raiz do repositório");
+        let bytes = std::fs::read("ext/data/pt_br.fst")
+            .expect("ext/data/pt_br.fst deve existir no repositório");
         Engine::from_fst_bytes(bytes).expect("FST válido")
     }
 
