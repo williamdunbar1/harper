@@ -1,3 +1,4 @@
+use fst::Map;
 use serde::Serialize;
 
 use crate::meta::WordMeta;
@@ -292,8 +293,238 @@ impl Linter for PorquesRules {
 /// Verifica concordância nominal entre artigo e substantivo, além de "menas" e "meio".
 pub struct ConcordanciaNominal;
 
-impl Linter for ConcordanciaNominal {
-    fn lint(&self, tokens: &[Token]) -> Vec<Lint> {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ArticleFamily {
+    Definite,
+    Indefinite,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Gender {
+    Masc,
+    Fem,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Number {
+    Sg,
+    Pl,
+}
+
+fn classify_article(lower: &str) -> Option<(ArticleFamily, Gender, Number)> {
+    match lower {
+        "o" => Some((ArticleFamily::Definite, Gender::Masc, Number::Sg)),
+        "os" => Some((ArticleFamily::Definite, Gender::Masc, Number::Pl)),
+        "a" => Some((ArticleFamily::Definite, Gender::Fem, Number::Sg)),
+        "as" => Some((ArticleFamily::Definite, Gender::Fem, Number::Pl)),
+        "um" => Some((ArticleFamily::Indefinite, Gender::Masc, Number::Sg)),
+        "uns" => Some((ArticleFamily::Indefinite, Gender::Masc, Number::Pl)),
+        "uma" => Some((ArticleFamily::Indefinite, Gender::Fem, Number::Sg)),
+        "umas" => Some((ArticleFamily::Indefinite, Gender::Fem, Number::Pl)),
+        _ => None,
+    }
+}
+
+fn article_form(family: ArticleFamily, gender: Gender, number: Number) -> &'static str {
+    match (family, gender, number) {
+        (ArticleFamily::Definite, Gender::Masc, Number::Sg) => "o",
+        (ArticleFamily::Definite, Gender::Masc, Number::Pl) => "os",
+        (ArticleFamily::Definite, Gender::Fem, Number::Sg) => "a",
+        (ArticleFamily::Definite, Gender::Fem, Number::Pl) => "as",
+        (ArticleFamily::Indefinite, Gender::Masc, Number::Sg) => "um",
+        (ArticleFamily::Indefinite, Gender::Masc, Number::Pl) => "uns",
+        (ArticleFamily::Indefinite, Gender::Fem, Number::Sg) => "uma",
+        (ArticleFamily::Indefinite, Gender::Fem, Number::Pl) => "umas",
+    }
+}
+
+const PREPOSITION_A_IDIOMS: &[&str] = &[
+    "pé", "prazo", "tempo", "cavalo", "bordo", "caminho", "favor", "fundo", "gosto", "jeito",
+    "jato", "laser", "óleo", "gás", "vapor", "diesel", "álcool", "lenha", "seco", "frio",
+    "quente", "ponto", "rigor", "salvo", "sério", "título", "trabalho", "pedido", "cargo",
+    "mando", "serviço", "custo", "crédito", "débito", "dinheiro", "granel", "varejo",
+    "domicílio", "cabo", "par", "termo", "troco", "pino", "prumo", "esmo", "galope", "trote",
+    "nado", "remo", "princípio", "respeito", "propósito", "exemplo", "fim", "nível", "peso",
+    "quilo", "litro", "metro", "preço", "passo", "lado", "ano", "mês", "dia", "meio",
+    "despeito", "pretexto", "convite", "comando", "cuidado", "olho", "curto", "longo", "médio",
+    "norte", "sul", "leste", "oeste", "sábado", "domingo", "janeiro", "fevereiro", "março",
+    "abril", "maio", "junho", "julho", "agosto", "setembro", "outubro", "novembro", "dezembro",
+];
+
+fn is_nominal_context_for_a(
+    tokens: &[Token],
+    art_idx: usize,
+    art: &Token,
+    sub: &Token,
+    sub_masc: bool,
+    sub_fem: bool,
+    sub_sg: bool,
+    sub_pl: bool,
+) -> bool {
+    if !sub_masc || sub_fem || !sub_sg || sub_pl {
+        return false;
+    }
+    if PREPOSITION_A_IDIOMS.contains(&sub.lower.as_str()) {
+        return false;
+    }
+
+    let prev = if art_idx > 0 && !art.preceded_by_newline {
+        Some(&tokens[art_idx - 1])
+    } else {
+        None
+    };
+    let prev2 = if art_idx >= 2 && !art.preceded_by_newline && !tokens[art_idx - 1].preceded_by_newline {
+        Some(&tokens[art_idx - 2])
+    } else {
+        None
+    };
+
+    if prev.is_some_and(|p| p.lower == sub.lower || matches!(p.lower.as_str(), "de" | "desde" | "entre")) {
+        return false;
+    }
+    if prev2.is_some_and(|p2| matches!(p2.lower.as_str(), "de" | "desde" | "entre")) {
+        return false;
+    }
+
+    if art.sentence_start {
+        return true;
+    }
+
+    prev.is_some_and(|p| {
+        matches!(p.text.as_str(), "," | ";" | ":" | "(" | "—" | "-")
+            || matches!(
+                p.lower.as_str(),
+                "vi" | "viu" | "ver" | "comprei" | "comprou" | "comprar" | "peguei" | "pegou"
+                    | "pegar" | "trouxe" | "trazer" | "abri" | "abriu" | "abrir" | "fechei"
+                    | "fechou" | "fechar" | "usei" | "usou" | "usar" | "tem" | "tenho" | "tinha"
+                    | "teve" | "ter" | "é" | "era" | "ser" | "está" | "estava" | "ficou" | "perdi"
+                    | "perdeu" | "perder" | "achei" | "achou" | "achar" | "encontrei" | "encontrou"
+                    | "lavei" | "vendi" | "aluguei" | "quero" | "preciso" | "fiz" | "fez" | "fazer"
+                    | "deixei" | "deixou" | "coloquei" | "colocou" | "tirei" | "tirou" | "levei"
+                    | "levou" | "recebi" | "recebeu" | "enviei" | "enviou" | "mandei" | "mandou"
+                    | "mostrei" | "mostrou" | "quebrei" | "quebrou" | "escolhi" | "escolheu"
+                    | "troquei" | "trocou" | "que" | "e" | "mas" | "porque" | "se" | "quando"
+                    | "onde" | "como"
+            )
+    })
+}
+
+fn pick_valid_dict_form(candidates: Vec<String>, required_flag: WordMeta, dict: Option<&Map<Vec<u8>>>) -> Option<String> {
+    if let Some(d) = dict {
+        for cand in &candidates {
+            if let Some(raw) = d.get(cand.as_bytes()) {
+                let meta = WordMeta::from_bits_truncate(raw);
+                if meta.contains(required_flag) {
+                    return Some(cand.clone());
+                }
+            }
+        }
+        for cand in &candidates {
+            if d.contains_key(cand.as_bytes()) {
+                return Some(cand.clone());
+            }
+        }
+        None
+    } else {
+        candidates.into_iter().next()
+    }
+}
+
+fn pluralize_ptbr(lower: &str, dict: Option<&Map<Vec<u8>>>) -> Option<String> {
+    let mut cands = Vec::new();
+    if let Some(stem) = lower.strip_suffix("ão") {
+        cands.push(format!("{stem}ões"));
+        cands.push(format!("{stem}ãos"));
+        cands.push(format!("{stem}ães"));
+    } else if let Some(stem) = lower.strip_suffix('m') {
+        cands.push(format!("{stem}ns"));
+    } else if let Some(stem) = lower.strip_suffix("al") {
+        cands.push(format!("{stem}ais"));
+    } else if let Some(stem) = lower.strip_suffix("el") {
+        cands.push(format!("{stem}éis"));
+        cands.push(format!("{stem}eis"));
+    } else if let Some(stem) = lower.strip_suffix("ol") {
+        cands.push(format!("{stem}óis"));
+        cands.push(format!("{stem}ois"));
+    } else if let Some(stem) = lower.strip_suffix("ul") {
+        cands.push(format!("{stem}uis"));
+    } else if let Some(stem) = lower.strip_suffix("il") {
+        cands.push(format!("{stem}is"));
+        cands.push(format!("{stem}eis"));
+    } else if lower.ends_with('r') || lower.ends_with('z') {
+        cands.push(format!("{lower}es"));
+    } else if let Some(stem) = lower.strip_suffix("ês") {
+        cands.push(format!("{stem}eses"));
+    } else if let Some(stem) = lower.strip_suffix("ís") {
+        cands.push(format!("{stem}íses"));
+    } else if lower.ends_with('s') {
+        cands.push(format!("{lower}es"));
+    } else {
+        cands.push(format!("{lower}s"));
+    }
+
+    pick_valid_dict_form(cands, WordMeta::PLURAL, dict)
+}
+
+fn singularize_ptbr(lower: &str, dict: Option<&Map<Vec<u8>>>) -> Option<String> {
+    let mut cands = Vec::new();
+    if let Some(stem) = lower.strip_suffix("ões") {
+        cands.push(format!("{stem}ão"));
+    } else if let Some(stem) = lower.strip_suffix("ãos") {
+        cands.push(format!("{stem}ão"));
+    } else if let Some(stem) = lower.strip_suffix("ães") {
+        cands.push(format!("{stem}ão"));
+    } else if let Some(stem) = lower.strip_suffix("ns") {
+        cands.push(format!("{stem}m"));
+    } else if let Some(stem) = lower.strip_suffix("ais") {
+        cands.push(format!("{stem}al"));
+    } else if let Some(stem) = lower.strip_suffix("éis") {
+        cands.push(format!("{stem}el"));
+    } else if let Some(stem) = lower.strip_suffix("eis") {
+        cands.push(format!("{stem}el"));
+        cands.push(format!("{stem}il"));
+    } else if let Some(stem) = lower.strip_suffix("óis") {
+        cands.push(format!("{stem}ol"));
+    } else if let Some(stem) = lower.strip_suffix("ois") {
+        cands.push(format!("{stem}ol"));
+    } else if let Some(stem) = lower.strip_suffix("uis") {
+        cands.push(format!("{stem}ul"));
+    } else if let Some(stem) = lower.strip_suffix("eses") {
+        cands.push(format!("{stem}ês"));
+        cands.push(format!("{stem}es"));
+    } else if let Some(stem) = lower.strip_suffix("íses") {
+        cands.push(format!("{stem}ís"));
+    } else if let Some(stem) = lower.strip_suffix("es") {
+        cands.push(stem.to_string());
+        if let Some(s_stem) = lower.strip_suffix('s') {
+            cands.push(s_stem.to_string());
+        }
+    } else if let Some(stem) = lower.strip_suffix('s') {
+        cands.push(stem.to_string());
+    }
+
+    pick_valid_dict_form(cands, WordMeta::SINGULAR, dict)
+}
+
+fn match_noun_case(original: &str, inflected: &str) -> String {
+    if original.chars().count() > 1 && original.chars().all(|c| !c.is_lowercase()) {
+        return inflected.to_uppercase();
+    }
+    if original.chars().next().is_some_and(|c| c.is_uppercase()) {
+        return capitalize_first(inflected);
+    }
+    inflected.to_string()
+}
+
+fn match_article_case(art: &Token, target: &str, noun_all_caps: bool) -> String {
+    if noun_all_caps {
+        return target.to_uppercase();
+    }
+    preserve_case_at(&art.text, target, art.sentence_start)
+}
+
+impl ConcordanciaNominal {
+    pub fn lint_with_dict(&self, tokens: &[Token], dict: Option<&Map<Vec<u8>>>) -> Vec<Lint> {
         let mut lints = Vec::new();
 
         for i in 0..tokens.len() {
@@ -329,50 +560,98 @@ impl Linter for ConcordanciaNominal {
             }
         }
 
-        for win in tokens.windows(2) {
+        for (i, win) in tokens.windows(2).enumerate() {
             let (art, sub) = (&win[0], &win[1]);
             if art.kind != TokenKind::Word || sub.kind != TokenKind::Word || sub.preceded_by_newline {
                 continue;
             }
 
-            let is_pure_article =
-                art.meta.contains(WordMeta::ARTIGO) && !art.meta.contains(WordMeta::PREPOSICAO);
+            let Some((art_family, art_gender, art_num)) = classify_article(&art.lower) else {
+                continue;
+            };
 
             let is_pure_noun = sub.meta.contains(WordMeta::SUBSTANTIVO)
                 && !sub.meta.contains(WordMeta::VERBO)
-                && !sub.meta.contains(WordMeta::ADVERBIO);
-
-            if !is_pure_article || !is_pure_noun {
+                && !sub.meta.contains(WordMeta::ADVERBIO)
+                && !sub.meta.contains(WordMeta::PREPOSICAO);
+            if !is_pure_noun {
                 continue;
             }
 
-            let conflito_genero = (art.meta.contains(WordMeta::MASCULINO)
-                && !sub.meta.contains(WordMeta::MASCULINO))
-                || (art.meta.contains(WordMeta::FEMININO)
-                    && !sub.meta.contains(WordMeta::FEMININO));
+            let sub_masc = sub.meta.contains(WordMeta::MASCULINO);
+            let sub_fem = sub.meta.contains(WordMeta::FEMININO);
+            let sub_sg = sub.meta.contains(WordMeta::SINGULAR);
+            let sub_pl = sub.meta.contains(WordMeta::PLURAL);
 
-            let conflito_numero = (art.meta.contains(WordMeta::SINGULAR)
-                && !sub.meta.contains(WordMeta::SINGULAR))
-                || (art.meta.contains(WordMeta::PLURAL)
-                    && !sub.meta.contains(WordMeta::PLURAL));
-
-            if conflito_genero || conflito_numero {
-                lints.push(Lint {
-                    span: Span {
-                        start: art.span.start,
-                        end: sub.span.end,
-                    },
-                    rule: "concordancia_nominal",
-                    message: format!(
-                        "Possível erro de concordância nominal entre \"{}\" e \"{}\".",
-                        art.text, sub.text
-                    ),
-                    suggestions: vec![],
-                });
+            if art.lower == "a"
+                && !is_nominal_context_for_a(tokens, i, art, sub, sub_masc, sub_fem, sub_sg, sub_pl)
+            {
+                continue;
             }
+
+            let conflito_genero = (sub_masc ^ sub_fem)
+                && ((art_gender == Gender::Masc && sub_fem)
+                    || (art_gender == Gender::Fem && sub_masc));
+
+            let conflito_numero = (sub_sg ^ sub_pl)
+                && ((art_num == Number::Sg && sub_pl)
+                    || (art_num == Number::Pl && sub_sg));
+
+            if !conflito_genero && !conflito_numero {
+                continue;
+            }
+
+            let target_gender = if sub_masc && !sub_fem {
+                Gender::Masc
+            } else if sub_fem && !sub_masc {
+                Gender::Fem
+            } else {
+                art_gender
+            };
+
+            let noun_all_caps = sub.text.chars().count() > 1 && sub.text.chars().all(|c| !c.is_lowercase());
+            let mut suggestions = Vec::new();
+
+            if !conflito_numero {
+                let art_fixed = match_article_case(art, article_form(art_family, target_gender, art_num), noun_all_caps);
+                suggestions.push(format!("{art_fixed} {}", sub.text));
+            } else if art_num == Number::Pl {
+                if let Some(plural) = pluralize_ptbr(&sub.lower, dict) {
+                    let art_pl = match_article_case(art, article_form(art_family, target_gender, Number::Pl), noun_all_caps);
+                    suggestions.push(format!("{art_pl} {}", match_noun_case(&sub.text, &plural)));
+                }
+                let art_sg = match_article_case(art, article_form(art_family, target_gender, Number::Sg), noun_all_caps);
+                suggestions.push(format!("{art_sg} {}", sub.text));
+            } else {
+                let art_pl = match_article_case(art, article_form(art_family, target_gender, Number::Pl), noun_all_caps);
+                suggestions.push(format!("{art_pl} {}", sub.text));
+                if let Some(singular) = singularize_ptbr(&sub.lower, dict) {
+                    let art_sg = match_article_case(art, article_form(art_family, target_gender, Number::Sg), noun_all_caps);
+                    suggestions.push(format!("{art_sg} {}", match_noun_case(&sub.text, &singular)));
+                }
+            }
+
+            lints.push(Lint {
+                span: Span {
+                    start: art.span.start,
+                    end: sub.span.end,
+                },
+                rule: "concordancia_nominal",
+                message: format!(
+                    "Erro de concordância nominal entre \"{}\" e \"{}\".",
+                    art.text, sub.text
+                ),
+                suggestions,
+            });
         }
 
         lints
+    }
+}
+
+impl Linter for ConcordanciaNominal {
+    fn lint(&self, tokens: &[Token]) -> Vec<Lint> {
+        self.lint_with_dict(tokens, None)
     }
 }
 
@@ -1113,5 +1392,59 @@ mod tests {
         assert!(PontuacaoEEspacos.lint(&tokenize("Olá,\nmundo", &dict)).is_empty());
         assert_eq!(PontuacaoEEspacos.lint(&tokenize("Olá ,", &dict)).len(), 1);
         assert_eq!(PontuacaoEEspacos.lint(&tokenize("Olá,mundo", &dict)).len(), 1);
+    }
+
+    #[test]
+    fn concordancia_nominal_produces_suggestions_and_avoids_false_positives() {
+        use std::collections::BTreeMap;
+        use fst::MapBuilder;
+
+        let mut entries = BTreeMap::new();
+        let masc_sg = (WordMeta::SUBSTANTIVO | WordMeta::MASCULINO | WordMeta::SINGULAR).bits();
+        let masc_pl = (WordMeta::SUBSTANTIVO | WordMeta::MASCULINO | WordMeta::PLURAL).bits();
+        let fem_sg = (WordMeta::SUBSTANTIVO | WordMeta::FEMININO | WordMeta::SINGULAR).bits();
+        let fem_pl = (WordMeta::SUBSTANTIVO | WordMeta::FEMININO | WordMeta::PLURAL).bits();
+        let neutral_sg = (WordMeta::SUBSTANTIVO | WordMeta::SINGULAR).bits();
+        let masc_inv = (WordMeta::SUBSTANTIVO | WordMeta::MASCULINO).bits();
+
+        entries.insert("as", (WordMeta::SUBSTANTIVO | WordMeta::ARTIGO | WordMeta::MASCULINO | WordMeta::FEMININO | WordMeta::PLURAL).bits());
+        entries.insert("carro", masc_sg);
+        entries.insert("carros", masc_pl);
+        entries.insert("casa", fem_sg);
+        entries.insert("casas", fem_pl);
+        entries.insert("coração", neutral_sg);
+        entries.insert("corações", (WordMeta::SUBSTANTIVO | WordMeta::PLURAL).bits());
+        entries.insert("dia", masc_sg);
+        entries.insert("mão", fem_sg);
+        entries.insert("mãos", fem_pl);
+        entries.insert("ônibus", masc_inv);
+        entries.insert("pé", masc_sg);
+        entries.insert("prazo", masc_sg);
+        entries.insert("problema", masc_sg);
+        entries.insert("problemas", masc_pl);
+
+        let mut builder = MapBuilder::memory();
+        for (k, v) in entries {
+            builder.insert(k.as_bytes(), v).unwrap();
+        }
+        let dict = Map::new(builder.into_inner().unwrap()).unwrap();
+
+        let check = |s: &str| ConcordanciaNominal.lint_with_dict(&tokenize(s, &dict), Some(&dict));
+
+        assert_eq!(check("a carro")[0].suggestions, vec!["O carro"]);
+        assert_eq!(check("Vi a carro")[0].suggestions, vec!["o carro"]);
+        assert_eq!(check("um casa")[0].suggestions, vec!["Uma casa"]);
+        assert_eq!(check("os casa")[0].suggestions, vec!["As casas", "A casa"]);
+        assert_eq!(check("as problema")[0].suggestions, vec!["Os problemas", "O problema"]);
+        assert_eq!(check("o carros")[0].suggestions, vec!["Os carros", "O carro"]);
+        assert_eq!(check("as mão")[0].suggestions, vec!["As mãos", "A mão"]);
+
+        assert!(check("As casas").is_empty());
+        assert!(check("O coração").is_empty());
+        assert!(check("O ônibus").is_empty());
+        assert!(check("Os ônibus").is_empty());
+        assert!(check("Vou a pé").is_empty());
+        assert!(check("Pagar a prazo").is_empty());
+        assert!(check("Dia a dia").is_empty());
     }
 }

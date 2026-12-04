@@ -29,7 +29,6 @@ impl Engine {
             Box::new(PalavraDuplicada),
             Box::new(CraseRules),
             Box::new(PorquesRules),
-            Box::new(ConcordanciaNominal),
             Box::new(ConcordanciaVerbal),
             Box::new(ParonimosEExpressoes),
             Box::new(PontuacaoEEspacos),
@@ -40,6 +39,7 @@ impl Engine {
         for rule in rules {
             lints.extend(rule.lint(&tokens));
         }
+        lints.extend(ConcordanciaNominal.lint_with_dict(&tokens, Some(&self.dict)));
 
         let skip_spelling = [
             "náo", "concerteza", "derrepente", "porisso", "apartir", "seje", "esteje",
@@ -49,7 +49,7 @@ impl Engine {
 
         let other_spans: Vec<(usize, usize)> = lints
             .iter()
-            .filter(|l| l.rule != "capitalizacao_frase")
+            .filter(|l| l.rule != "capitalizacao_frase" && !l.suggestions.is_empty())
             .map(|l| (l.span.start, l.span.end))
             .collect();
 
@@ -57,7 +57,7 @@ impl Engine {
             l.rule != "capitalizacao_frase"
                 || !other_spans
                     .iter()
-                    .any(|&(s, e)| s == l.span.start && e == l.span.end)
+                    .any(|&(s, e)| s <= l.span.start && l.span.end <= e)
         });
 
         lints.sort_by_key(|l| (l.span.start, l.span.end));
@@ -157,5 +157,182 @@ mod tests {
         assert_eq!(a10.len(), 1);
         assert_eq!(a10[0].rule, "paronimos");
         assert_eq!(a10[0].suggestions, vec!["Há"]);
+    }
+
+    #[test]
+    fn real_dict_smart_ptbr_spelling_and_zero_false_positives() {
+        let eng = load_real_engine();
+
+        let accent_cases = [
+            ("informacao", "Informação"),
+            ("solucao", "Solução"),
+            ("necessario", "Necessário"),
+            ("disponivel", "Disponível"),
+            ("horario", "Horário"),
+            ("relatorio", "Relatório"),
+            ("configuracao", "Configuração"),
+            ("usuario", "Usuário"),
+            ("codigo", "Código"),
+            ("numero", "Número"),
+            ("pagina", "Página"),
+            ("proximo", "Próximo"),
+            ("nao", "Não"),
+            ("voce", "Você"),
+            ("tambem", "Também"),
+            ("comunicacao", "Comunicação"),
+            ("eletronico", "Eletrônico"),
+            ("economico", "Econômico"),
+            ("onibus", "Ônibus"),
+            ("mes", "Mês"),
+            ("tres", "Três"),
+            ("acao", "Ação"),
+        ];
+        for (input, expected) in accent_cases {
+            let lints = eng.analyze(input);
+            assert_eq!(
+                lints.len(),
+                1,
+                "Esperava 1 lint para {input:?}, obteve: {lints:?}"
+            );
+            assert_eq!(lints[0].rule, "ortografia");
+            assert_eq!(
+                lints[0].suggestions.first().map(String::as_str),
+                Some(expected),
+                "Esperava {expected:?} para {input:?}, obteve: {:?}",
+                lints[0].suggestions
+            );
+        }
+
+        let typo_cases = [
+            ("poruqe", "Porque"),
+            ("qeu", "Que"),
+            ("naõ", "Não"),
+            ("fzaer", "Fazer"),
+            ("agroa", "Agora"),
+            ("obirgado", "Obrigado"),
+            ("pessao", "Pessoa"),
+            ("tduo", "Tudo"),
+            ("ocnseguir", "Conseguir"),
+            ("tambme", "Também"),
+            ("vcoe", "Você"),
+            ("trabaloh", "Trabalho"),
+            ("sisetma", "Sistema"),
+            ("mesnagem", "Mensagem"),
+            ("improtante", "Importante"),
+            ("muitoo", "Muito"),
+            ("muuuuito", "Muito"),
+            ("passsar", "Passar"),
+            ("naooo", "Não"),
+            ("tudooo", "Tudo"),
+            ("oiii", "Oi"),
+            ("quee", "Que"),
+            ("obrigadoo", "Obrigado"),
+            ("certooo", "Certo"),
+            ("beem", "Bem"),
+            ("siim", "Sim"),
+            ("geito", "Jeito"),
+            ("enchergar", "Enxergar"),
+            ("pesoa", "Pessoa"),
+            ("conciderar", "Considerar"),
+            ("exceçao", "Exceção"),
+            ("exeção", "Exceção"),
+            ("execao", "Exceção"),
+            ("caza", "Casa"),
+            ("mecher", "Mexer"),
+            ("xave", "Chave"),
+            ("xegar", "Chegar"),
+            ("tanbem", "Também"),
+            ("analizar", "Analisar"),
+            ("atrazar", "Atrasar"),
+            ("suceso", "Sucesso"),
+            ("proceso", "Processo"),
+            ("erado", "Errado"),
+            ("corer", "Correr"),
+            ("oje", "Hoje"),
+            ("omem", "Homem"),
+            ("onesto", "Honesto"),
+            ("estam", "Estão"),
+            ("fizerão", "Fizeram"),
+            ("enpresa", "Empresa"),
+            ("bunito", "Bonito"),
+        ];
+        let mut failures = Vec::new();
+        for (input, expected) in typo_cases {
+            let lints = eng.analyze(input);
+            if lints.len() != 1 || lints[0].rule != "ortografia" || lints[0].suggestions.first().map(String::as_str) != Some(expected) {
+                failures.push(format!("{input:?} -> esperado {expected:?}, obteve {lints:?}"));
+            }
+        }
+        assert!(failures.is_empty(), "Falhas:\n{}", failures.join("\n"));
+
+        let inpresa_lints = eng.analyze("inpresa");
+        assert_eq!(inpresa_lints.len(), 1);
+        assert!(inpresa_lints[0].suggestions.iter().any(|s| s == "Empresa"));
+
+        let valid_words = [
+            "Pais", "Esta", "Como", "Para", "Pelo", "Sabia", "Secretaria", "Analise",
+            "Pratica", "Publico", "Duvida", "Copia", "Seria", "Pode",
+        ];
+        for word in valid_words {
+            let lints = eng.analyze(word);
+            assert!(
+                lints.is_empty(),
+                "Falso positivo para palavra válida {word:?}: {lints:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn real_dict_nominal_agreement_suggestions_and_guards() {
+        let eng = load_real_engine();
+
+        let a_carro = eng.analyze("a carro");
+        assert_eq!(a_carro.len(), 1);
+        assert_eq!(a_carro[0].rule, "concordancia_nominal");
+        assert_eq!(a_carro[0].suggestions, vec!["O carro"]);
+
+        let vi_a_carro = eng.analyze("Vi a carro");
+        assert_eq!(vi_a_carro.len(), 1);
+        assert_eq!(vi_a_carro[0].suggestions, vec!["o carro"]);
+
+        let um_casa = eng.analyze("um casa");
+        assert_eq!(um_casa.len(), 1);
+        assert_eq!(um_casa[0].suggestions, vec!["Uma casa"]);
+
+        let os_casa = eng.analyze("os casa");
+        assert_eq!(os_casa.len(), 1);
+        assert_eq!(os_casa[0].suggestions, vec!["As casas", "A casa"]);
+
+        let as_problema = eng.analyze("as problema");
+        assert_eq!(as_problema.len(), 1);
+        assert_eq!(as_problema[0].suggestions, vec!["Os problemas", "O problema"]);
+
+        let o_carros = eng.analyze("o carros");
+        assert_eq!(o_carros.len(), 1);
+        assert_eq!(o_carros[0].suggestions, vec!["Os carros", "O carro"]);
+
+        let valid_phrases = [
+            "As casas",
+            "O coração",
+            "O animal",
+            "O cliente",
+            "O ônibus",
+            "Os ônibus",
+            "O lápis",
+            "Os lápis",
+            "Vou a pé.",
+            "Pagar a prazo.",
+            "Chegar a tempo.",
+            "Dia a dia.",
+            "A princípio.",
+            "Acesso a dados.",
+        ];
+        for phrase in valid_phrases {
+            let lints = eng.analyze(phrase);
+            assert!(
+                lints.is_empty(),
+                "Falso positivo em {phrase:?}: {lints:?}"
+            );
+        }
     }
 }
