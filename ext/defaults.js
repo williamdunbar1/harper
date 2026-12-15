@@ -3,6 +3,8 @@
 
   const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
   const AI_MAX_CHARS = 4000;
+  const AI_CONTEXT_BEFORE_CHARS = 500;
+  const AI_CONTEXT_AFTER_CHARS = 500;
 
   const SLANG_MAP = Object.freeze({
     vc: 'você',
@@ -178,6 +180,8 @@
   root.HARPER_DEFAULTS = Object.freeze({
     FORBIDDEN_KEYS,
     AI_MAX_CHARS,
+    AI_CONTEXT_BEFORE_CHARS,
+    AI_CONTEXT_AFTER_CHARS,
     SLANG_MAP,
     AI_PROVIDERS,
     DEFAULT_SETTINGS,

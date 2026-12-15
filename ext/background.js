@@ -1,7 +1,14 @@
 import './defaults.js';
 import init, { HarperPtBr } from './pkg/harper_ptbr.js';
 
-const { FORBIDDEN_KEYS, AI_MAX_CHARS, mergeSettings, getOriginPermissionInfo } = globalThis.HARPER_DEFAULTS;
+const {
+  FORBIDDEN_KEYS,
+  AI_MAX_CHARS,
+  AI_CONTEXT_BEFORE_CHARS,
+  AI_CONTEXT_AFTER_CHARS,
+  mergeSettings,
+  getOriginPermissionInfo,
+} = globalThis.HARPER_DEFAULTS;
 const CACHE_STORAGE_KEY = 'harperUserCache';
 const MAX_WORDS = 2500;
 const KEEP_WORDS = 2000;
@@ -381,8 +388,12 @@ const AI_SYSTEM_PROMPT = `Você é um revisor de português brasileiro para mens
 Corrija ortografia, acentuação, pontuação, crase, regência e concordância.
 Regras obrigatórias:
 - Preserve o sentido, o tom original, nomes próprios, números, links e quebras de linha.
+- Use o contexto antes e depois apenas para interpretar a frase atual; não revise nem copie esse contexto na resposta.
+- Preserve, em todo o trecho revisado, o sujeito, o tempo verbal, a pessoa, o gênero, o número, a pontuação e a intenção.
+- Substitua apenas o trecho marcado como "TRECHO A REVISAR". Não altere palavras, nomes ou pontuação fora dele.
+- Quando o contexto mostrar que uma forma isolada já está correta, não a altere apenas por parecer ambígua ou incomum.
 - Não reescreva frases que já estejam corretas e não deixe o texto artificial.
-- Responda APENAS com o texto final revisado, sem aspas, sem explicações e sem markdown.
+- Responda APENAS com o texto final do TRECHO A REVISAR, sem o contexto antes/depois, sem aspas, sem explicações e sem markdown.
 - Preserve termos técnicos, siglas e palavras em inglês usadas no cotidiano em português (ex.: logs, bug, deploy, ticket, print, cache, link, backup, login).`;
 
 async function assertAiEndpointPermitted(rawUrl) {
@@ -400,14 +411,53 @@ async function assertAiEndpointPermitted(rawUrl) {
   }
 }
 
-async function callAiReview(text, aiConfig) {
+function reconcileAiTarget(originalTarget, contextBefore, contextAfter, corrected) {
+  let result = String(corrected || '').trim();
+  const target = String(originalTarget || '');
+  if (!result) return '';
+
+  const before = String(contextBefore || '').trim();
+  const after = String(contextAfter || '').trim();
+
+  if (before && after) {
+    const beforeIndex = result.indexOf(before);
+    const afterIndex = result.lastIndexOf(after);
+    if (beforeIndex >= 0 && afterIndex > beforeIndex + before.length) {
+      const between = result.slice(beforeIndex + before.length, afterIndex).replace(/^\s*/, '').replace(/\s*$/, '');
+      if (between) return between;
+    }
+  }
+
+  if (before && result.startsWith(before)) {
+    result = result.slice(before.length).replace(/^\s+/, '');
+  }
+  if (after && result.endsWith(after)) {
+    result = result.slice(0, -after.length).replace(/\s+$/, '');
+  }
+  if (!result) return '';
+
+  // If a model accidentally returns the whole context window, do not apply it
+  // as a replacement for the selected sentence.
+  if (before && after && result === `${before}${target}${after}`) return target;
+  if (before && result === `${before}${target}`) return target;
+  if (after && result === `${target}${after}`) return target;
+  return result;
+}
+
+async function callAiReview(reviewRequest, aiConfig) {
   const cfg = aiConfig || {};
   const url = String(cfg.baseUrl || '').trim();
   const model = String(cfg.model || '').trim();
   const apiKey = String(cfg.apiKey || '').trim();
-  const textStr = String(text || '');
+  const request = reviewRequest && typeof reviewRequest === 'object'
+    ? reviewRequest
+    : { targetText: String(reviewRequest || '') };
+  const targetText = String(request.targetText || '').trim();
+  const contextBefore = String(request.contextBefore || '').slice(-AI_CONTEXT_BEFORE_CHARS);
+  const contextAfter = String(request.contextAfter || '').slice(0, AI_CONTEXT_AFTER_CHARS);
+  const textStr = targetText;
 
-  if (textStr.length > AI_MAX_CHARS) {
+  if ((contextBefore.length + targetText.length + contextAfter.length) > AI_MAX_CHARS) {
     throw new Error(`Texto muito longo para revisão por IA (limite de ${AI_MAX_CHARS} caracteres).`);
   }
   if (!url || !model) {
@@ -430,6 +480,17 @@ async function callAiReview(text, aiConfig) {
   const t0 = performance.now();
 
   try {
+    const userContent = [
+      'CONTEXTO ANTERIOR:',
+      contextBefore || '(nenhum)',
+      '',
+      'TRECHO A REVISAR:',
+      targetText,
+      '',
+      'CONTEXTO POSTERIOR:',
+      contextAfter || '(nenhum)',
+    ].join('\n');
+
     const res = await fetch(url, {
       method: 'POST',
       headers,
@@ -439,7 +500,7 @@ async function callAiReview(text, aiConfig) {
         temperature: 0.1,
         messages: [
           { role: 'system', content: AI_SYSTEM_PROMPT },
-          { role: 'user', content: textStr },
+          { role: 'user', content: userContent },
         ],
       }),
     });
@@ -450,7 +511,8 @@ async function callAiReview(text, aiConfig) {
     }
 
     const data = await res.json();
-    const corrected = String(data?.choices?.[0]?.message?.content || '').trim();
+    const rawCorrected = String(data?.choices?.[0]?.message?.content || '').trim();
+    const corrected = reconcileAiTarget(targetText, contextBefore, contextAfter, rawCorrected);
     if (!corrected) throw new Error('Resposta vazia do modelo.');
 
     return {
@@ -535,7 +597,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
         sendResponse({ ok: false, error: 'Camada de IA desativada.' });
         return;
       }
-      callAiReview(msg.text, ai)
+      callAiReview(msg.review || msg.text, ai)
         .then((result) => sendResponse(result))
         .catch((err) => sendResponse({ ok: false, error: err.message }));
     });

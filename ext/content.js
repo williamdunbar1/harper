@@ -1,4 +1,11 @@
-const { AI_MAX_CHARS, SLANG_MAP, DEFAULT_SETTINGS, mergeSettings } = globalThis.HARPER_DEFAULTS;
+const {
+  AI_MAX_CHARS,
+  AI_CONTEXT_BEFORE_CHARS,
+  AI_CONTEXT_AFTER_CHARS,
+  SLANG_MAP,
+  DEFAULT_SETTINGS,
+  mergeSettings,
+} = globalThis.HARPER_DEFAULTS;
 const ALLOWED_INPUT_TYPES = new Set(['', 'text', 'search']);
 const WORD_DELIMITERS = /[\s\u00A0.,!?;:]/;
 const DEBOUNCE_MS = 220;
@@ -631,6 +638,94 @@ function extractText(el) {
   return getContentEditableData(el).fullText;
 }
 
+function findSentenceRange(text, caretOffset) {
+  const textStr = String(text || '');
+  if (!textStr) return { start: 0, end: 0 };
+
+  const caret = Math.max(0, Math.min(textStr.length, caretOffset ?? textStr.length));
+  const punctuation = /[.!?\n]/;
+  let start = 0;
+  for (let i = caret - 1; i >= 0; i--) {
+    if (punctuation.test(textStr[i])) {
+      start = i + 1;
+      break;
+    }
+  }
+  while (start < textStr.length && /\s/.test(textStr[start])) start++;
+
+  let end = textStr.length;
+  for (let i = caret; i < textStr.length; i++) {
+    if (punctuation.test(textStr[i])) {
+      end = i + 1;
+      break;
+    }
+  }
+  while (end > start && /\s/.test(textStr[end - 1])) end--;
+
+  if (end <= start) {
+    start = 0;
+    end = textStr.length;
+  }
+  return { start, end };
+}
+
+function buildAiReviewRequest(el) {
+  const fullText = extractText(el);
+  let targetStart = 0;
+  let targetEnd = fullText.length;
+
+  if (el.tagName === 'TEXTAREA' || el.tagName === 'INPUT') {
+    const start = Number.isInteger(el.selectionStart) ? el.selectionStart : 0;
+    const end = Number.isInteger(el.selectionEnd) ? el.selectionEnd : start;
+    if (end > start) {
+      targetStart = Math.max(0, Math.min(fullText.length, start));
+      targetEnd = Math.max(targetStart, Math.min(fullText.length, end));
+    } else {
+      const sentence = findSentenceRange(fullText, start);
+      targetStart = sentence.start;
+      targetEnd = sentence.end;
+    }
+  } else {
+    try {
+      const sel = getSelectionFor(el);
+      if (sel && sel.rangeCount > 0 && !sel.isCollapsed) {
+        const { segments } = getContentEditableData(el);
+        const startNode = sel.anchorNode;
+        const endNode = sel.focusNode;
+        const startSegment = segments.find((s) => s.node === startNode);
+        const endSegment = segments.find((s) => s.node === endNode);
+        if (startSegment && endSegment) {
+          targetStart = startSegment.start + Math.max(0, sel.anchorOffset);
+          targetEnd = endSegment.start + Math.max(0, sel.focusOffset);
+          if (targetEnd < targetStart) {
+            [targetStart, targetEnd] = [targetEnd, targetStart];
+          }
+        }
+      } else {
+        const caret = getCaretOffset(el);
+        const sentence = findSentenceRange(fullText, caret ?? fullText.length);
+        targetStart = sentence.start;
+        targetEnd = sentence.end;
+      }
+    } catch (_) {
+      const caret = getCaretOffset(el);
+      const sentence = findSentenceRange(fullText, caret ?? fullText.length);
+      targetStart = sentence.start;
+      targetEnd = sentence.end;
+    }
+  }
+
+  const contextStart = Math.max(0, targetStart - AI_CONTEXT_BEFORE_CHARS);
+  const contextEnd = Math.min(fullText.length, targetEnd + AI_CONTEXT_AFTER_CHARS);
+  return {
+    targetText: fullText.slice(targetStart, targetEnd),
+    contextBefore: fullText.slice(contextStart, targetStart),
+    contextAfter: fullText.slice(targetEnd, contextEnd),
+    targetStart,
+    targetEnd,
+  };
+}
+
 function findLastPrecedingSegmentEnd(node, segments) {
   if (typeof node.compareDocumentPosition === 'function') {
     const precedingFlag = typeof Node !== 'undefined' ? Node.DOCUMENT_POSITION_PRECEDING : 2;
@@ -942,7 +1037,10 @@ function requestAiReview(el, { forceExpand = false, autoApply = false } = {}) {
   if (!isExtensionEnabledHere() || !settings.ai?.enabled || !chrome.runtime?.id || !isElementFocused(el)) return;
 
   const sentText = extractText(el);
-  if (sentText.length > AI_MAX_CHARS) {
+  const review = buildAiReviewRequest(el);
+  if (
+    review.contextBefore.length + review.targetText.length + review.contextAfter.length > AI_MAX_CHARS
+  ) {
     clearTimeout(aiTimer);
     aiRequestSeq++;
     aiLoading = false;
@@ -954,7 +1052,9 @@ function requestAiReview(el, { forceExpand = false, autoApply = false } = {}) {
   }
 
   const trimmed = sentText.trim();
-  const wordCount = (trimmed.match(/[\p{L}\p{N}]+/gu) || []).length;
+  const targetTrimmed = review.targetText.trim();
+  if (!targetTrimmed) return;
+  const wordCount = (targetTrimmed.match(/[\p{L}\p{N}]+/gu) || []).length;
   if (trimmed.length < 6 || wordCount < 2 || isLikelyEnglish(trimmed)) return;
   if (autoApply && trimmed === lastAiText) return;
 
@@ -965,7 +1065,9 @@ function requestAiReview(el, { forceExpand = false, autoApply = false } = {}) {
   if (forceExpand) isMinimized = false;
   renderLints(el, currentLints, lastMs);
 
-  chrome.runtime.sendMessage({ type: 'AI_REVIEW', text: sentText }, (res) => {
+  chrome.runtime.sendMessage(
+    { type: 'AI_REVIEW', text: review.targetText, review },
+    (res) => {
     if (reqId !== aiRequestSeq) return;
     aiLoading = false;
     if (!isExtensionEnabledHere() || !isElementFocused(el)) {
@@ -984,7 +1086,7 @@ function requestAiReview(el, { forceExpand = false, autoApply = false } = {}) {
     }
 
     const corrected = String(res.corrected || '').trim();
-    if (!corrected || corrected === trimmed) {
+    if (!corrected || corrected === targetTrimmed) {
       lastAiText = trimmed;
       if (forceExpand) {
         aiError = `IA: texto correto (${res.ms} ms)`;
@@ -1001,15 +1103,17 @@ function requestAiReview(el, { forceExpand = false, autoApply = false } = {}) {
       return;
     }
 
-    lastAiText = corrected;
-
     if (autoApply) {
       const cur = extractText(el);
       const origCaret = getCaretOffset(el);
-      const trailingSpace = /[ \u00A0]$/.test(cur) ? ' ' : '';
-      const finalText = corrected + trailingSpace;
-      applySingleSpan(el, { start: 0, end: cur.length }, finalText);
-      setCaretOffset(el, finalText.length);
+      const finalText = cur.slice(0, review.targetStart) + corrected + cur.slice(review.targetEnd);
+      lastAiText = finalText.trim();
+      applySingleSpan(
+        el,
+        { start: review.targetStart, end: review.targetEnd },
+        corrected
+      );
+      setCaretOffset(el, review.targetStart + corrected.length);
       lastAiAutoFix = {
         el,
         original: cur,
@@ -1031,7 +1135,13 @@ function requestAiReview(el, { forceExpand = false, autoApply = false } = {}) {
       return;
     }
 
-    aiSuggestion = { original: sentText, corrected, ms: res.ms };
+    aiSuggestion = {
+      original: review.targetText,
+      corrected,
+      ms: res.ms,
+      targetStart: review.targetStart,
+      targetEnd: review.targetEnd,
+    };
     if (forceExpand) isMinimized = false;
     renderLints(el, currentLints, lastMs);
   });
@@ -1305,8 +1415,10 @@ function renderLints(el, lints, ms) {
         e.preventDefault();
         lastAiAutoFix = null;
         const cur = extractText(el);
-        applySingleSpan(el, { start: 0, end: cur.length }, aiSuggestion.corrected);
-        setCaretOffset(el, aiSuggestion.corrected.length);
+        const start = Number.isInteger(aiSuggestion.targetStart) ? aiSuggestion.targetStart : 0;
+        const end = Number.isInteger(aiSuggestion.targetEnd) ? aiSuggestion.targetEnd : cur.length;
+        applySingleSpan(el, { start, end }, aiSuggestion.corrected);
+        setCaretOffset(el, start + aiSuggestion.corrected.length);
         aiSuggestion = null;
         scheduleCheck(el);
       });

@@ -525,6 +525,7 @@ function loadBackground({ fetchImpl, wasmImpl, initialStorage = {}, ...chromeOpt
   code += `\n;globalThis.__bg = {
     recordWord, recordCorrection, undoCorrection, applyCasing, prioritizeLints,
     loadEngine, loadUserCache, listAiModels, callAiReview, sanitizeUserCache,
+    reconcileAiTarget,
     getUserCache: () => userCache,
     setUserCache: (v) => { userCache = v; },
     resetEngineForTest: () => { engine = null; initPromise = null; }
@@ -613,6 +614,7 @@ function loadContent({ hostname = 'chat.exemplo.com', initialStorage = {}, ...ch
     isProtectedSpan, isBuiltinTechWord, filterIgnoredLints, tryExpandShortcutOrSlang,
     canAutoCorrectLint, runAutoCorrect, extractText,
     getContentEditableData, getCaretOffset, resolveEditableTarget, requestAiReview,
+    findSentenceRange, buildAiReviewRequest,
     scheduleCheck, renderLints, hideUI,
     getState: () => ({
       activeEl, currentLints, aiSuggestion, aiLoading, aiError, settings,
@@ -1265,6 +1267,87 @@ test('background: toggle-extension preserva shortcuts, slang e ai em storage vaz
   assert.equal(populated.storageData.harperSettings.slang.dms, 'demais');
   assert.equal(populated.storageData.harperSettings.ai.apiKey, 'sk-test');
   assert.deepEqual(toHost(populated.storageData.harperSettings.disabledSites), ['example.com']);
+});
+
+test('IA: preserva contexto sentencial limitado e aplica apenas o trecho alvo', () => {
+  const { ct, doc } = loadContent({
+    initialStorage: {
+      harperSettings: { mode: 'all', ai: { enabled: true } },
+    },
+  });
+
+  const ta = doc.createElement('textarea');
+  ta.value = 'Maria disse que estava cansada. Ela falou: "Eu estou pronto." Depois saiu.';
+  ta.setSelectionRange(ta.value.indexOf('Eu estou pronto'), ta.value.indexOf('Eu estou pronto') + 'Eu estou pronto.'.length);
+  doc.body.appendChild(ta);
+  ta.focus();
+
+  const review = ct.buildAiReviewRequest(ta);
+  assert.equal(review.targetText, 'Eu estou pronto.');
+  assert.ok(review.contextBefore.includes('Maria disse'));
+  assert.ok(review.contextAfter.includes('Depois saiu'));
+  assert.ok(review.contextBefore.length <= 500);
+  assert.ok(review.contextAfter.length <= 500);
+
+  // Isolado, "Eu estou pronto." parece correto, mas a fala feminina exige "pronta".
+  assert.equal(review.targetText, 'Eu estou pronto.');
+
+  const ta2 = doc.createElement('textarea');
+  ta2.value = 'O cliente pediu que eu ligasse. Eu liguei ontem. Agora preciso enviar o resumo.';
+  ta2.setSelectionRange(ta2.value.indexOf('Eu liguei ontem'), ta2.value.indexOf('Eu liguei ontem') + 'Eu liguei ontem.'.length);
+  doc.body.appendChild(ta2);
+  ta2.focus();
+
+  const review2 = ct.buildAiReviewRequest(ta2);
+  assert.equal(review2.targetText, 'Eu liguei ontem.');
+  assert.ok(review2.contextBefore.includes('O cliente pediu'));
+  assert.ok(review2.contextAfter.includes('Agora preciso'));
+
+  // Isolado, "Eu liguei ontem." parece correto, mas o contexto mantém pretérito perfeito.
+  assert.equal(review2.targetText, 'Eu liguei ontem.');
+});
+
+test('IA: prompt recebe limites claros e não aceita contexto como substituição do alvo', async () => {
+  let requestBody = null;
+  const { bg } = loadBackground({
+    fetchImpl: async (_url, opts) => {
+      requestBody = JSON.parse(opts.body);
+      return {
+        ok: true,
+        json: async () => ({ choices: [{ message: { content: 'Eu estou pronta.' } }] }),
+      };
+    },
+  });
+
+  const reviewRequest = {
+    targetText: 'Eu estou pronto.',
+    contextBefore: 'Maria falou:',
+    contextAfter: 'Depois ela saiu.',
+  };
+  const result = await bg.callAiReview(reviewRequest, {
+    provider: 'groq',
+    model: 'llama-3.3-70b-versatile',
+    apiKey: 'gsk-123',
+    baseUrl: 'https://api.groq.com/openai/v1/chat/completions',
+  });
+
+  assert.equal(result.corrected, 'Eu estou pronta.');
+  const system = requestBody.messages[0].content;
+  assert.match(system, /sujeito, o tempo verbal, a pessoa, o gênero, o número/);
+  assert.match(system, /Não altere palavras, nomes ou pontuação fora dele/);
+  assert.match(requestBody.messages[1].content, /CONTEXTO ANTERIOR:\nMaria falou:/);
+  assert.match(requestBody.messages[1].content, /TRECHO A REVISAR:\nEu estou pronto\./);
+  assert.match(requestBody.messages[1].content, /CONTEXTO POSTERIOR:\nDepois ela saiu\./);
+
+  assert.equal(
+    bg.reconcileAiTarget(
+      'Eu liguei ontem.',
+      'O cliente pediu que eu ligasse.',
+      'Agora preciso enviar.',
+      'O cliente pediu que eu ligasse.Eu liguei ontem.Agora preciso enviar.'
+    ),
+    'Eu liguei ontem.'
+  );
 });
 
 test('IA: respeita limite de AI_MAX_CHARS (4000) em content.js e background.js', async () => {
