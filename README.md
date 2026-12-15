@@ -12,6 +12,7 @@
 
 ### 1ª Camada — Motor WASM (instantâneo e offline)
 * **Correção ao apertar espaço:** corrige erros de digitação e acentuação em tempo real, com proteção para nomes próprios, links, menções e conjugações verbais.
+* **Sugestões com contexto limitado:** após o padrão explícito “ter que”, só são sugeridos candidatos marcados no dicionário como verbos no infinitivo. Candidatos sem metadados morfológicos confiáveis são omitidos; nos demais contextos, o ranking continua baseado em similaridade lexical, não em análise semântica geral.
 * **Pontuação automática:** aplica maiúscula no início da mensagem, após quebras de linha e pontuação final (`.`, `!`, `?`), além de vírgulas em saudações, conectivos e conjunções adversativas.
 * **Gírias de chat editáveis:** expande abreviações como `vc → você`, `tbm → também` e `fds → fim de semana`. Permite adicionar, remover ou restaurar gírias diretamente nas configurações.
 * **Atalhos personalizados:** expanda textos frequentes digitando gatilhos seguidos de espaço (ex.: `/pix`).

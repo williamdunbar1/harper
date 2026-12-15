@@ -3,6 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use fst::{Automaton, IntoStreamer, Map, Streamer};
 
 use crate::linters::Lint;
+use crate::meta::WordMeta;
 use crate::tokenizer::{Token, TokenKind};
 
 fn utf8_char_width(first_byte: u8) -> usize {
@@ -939,6 +940,28 @@ pub fn suggest_spelling(lower: &str, dict: &Map<Vec<u8>>) -> Vec<String> {
     out
 }
 
+fn requires_infinitive_after_ter_que(tokens: &[Token], index: usize) -> bool {
+    if index < 2 || tokens[index].preceded_by_newline {
+        return false;
+    }
+
+    let que = &tokens[index - 1];
+    let ter = &tokens[index - 2];
+    que.kind == TokenKind::Word
+        && que.lower == "que"
+        && !que.preceded_by_newline
+        && ter.kind == TokenKind::Word
+        && ter.lower == "ter"
+        && !ter.preceded_by_newline
+}
+
+fn is_infinitive(candidate: &str, dict: &Map<Vec<u8>>) -> bool {
+    dict.get(candidate.to_lowercase().as_bytes())
+        .is_some_and(|bits| {
+            WordMeta::from_bits_truncate(bits).contains(WordMeta::VERBO | WordMeta::INFINITIVO)
+        })
+}
+
 fn common_accent_fix(lower: &str) -> Option<&'static str> {
     match lower {
         "ola" => Some("olá"),
@@ -1023,7 +1046,7 @@ fn common_accent_fix(lower: &str) -> Option<&'static str> {
 pub fn check_spelling(tokens: &[Token], dict: &Map<Vec<u8>>, skip_words: &[&str]) -> Vec<Lint> {
     let mut lints = Vec::new();
 
-    for token in tokens {
+    for (index, token) in tokens.iter().enumerate() {
         if token.kind != TokenKind::Word {
             continue;
         }
@@ -1038,12 +1061,18 @@ pub fn check_spelling(tokens: &[Token], dict: &Map<Vec<u8>>, skip_words: &[&str]
             continue;
         }
 
+        let needs_infinitive = requires_infinitive_after_ter_que(tokens, index);
+
         if let Some(fixed) = common_accent_fix(&token.lower) {
             lints.push(Lint {
                 span: token.span,
                 rule: "ortografia",
                 message: format!("Falta acentuação em \"{}\".", token.text),
-                suggestions: vec![match_casing(&token.text, fixed, token.sentence_start)],
+                suggestions: if !needs_infinitive || is_infinitive(fixed, dict) {
+                    vec![match_casing(&token.text, fixed, token.sentence_start)]
+                } else {
+                    Vec::new()
+                },
             });
             continue;
         }
@@ -1060,6 +1089,7 @@ pub fn check_spelling(tokens: &[Token], dict: &Map<Vec<u8>>, skip_words: &[&str]
 
         let suggestions: Vec<String> = raw_suggestions
             .into_iter()
+            .filter(|s| !needs_infinitive || is_infinitive(s, dict))
             .map(|s| match_casing(&token.text, &s, token.sentence_start))
             .filter(|s| s != &token.text)
             .collect();

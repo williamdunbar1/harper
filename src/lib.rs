@@ -283,6 +283,37 @@ mod tests {
     }
 
     #[test]
+    fn spelling_suggestions_respect_ter_que_and_keep_confident_fixes() {
+        let eng = load_real_engine();
+
+        let ambiguous = eng.analyze("Vou ter que reinfica");
+        assert_eq!(ambiguous.len(), 1);
+        assert_eq!(ambiguous[0].rule, "ortografia");
+        assert!(
+            ambiguous[0].suggestions.is_empty(),
+            "Candidatos sem evidência de infinitivo não devem ser sugeridos: {:?}",
+            ambiguous[0].suggestions
+        );
+
+        let contextual_typo = eng.analyze("Vou ter que fzaer");
+        assert_eq!(contextual_typo.len(), 1);
+        assert_eq!(contextual_typo[0].suggestions, vec!["fazer"]);
+
+        let transposition = eng.analyze("agroa");
+        assert_eq!(
+            transposition[0].suggestions.first().map(String::as_str),
+            Some("Agora")
+        );
+
+        let context_incompatible_accent = eng.analyze("Vou ter que informacao");
+        assert_eq!(context_incompatible_accent.len(), 1);
+        assert!(context_incompatible_accent[0].suggestions.is_empty());
+
+        let missing_accent = eng.analyze("informacao");
+        assert_eq!(missing_accent[0].suggestions, vec!["Informação"]);
+    }
+
+    #[test]
     fn real_dict_nominal_agreement_suggestions_and_guards() {
         let eng = load_real_engine();
 
