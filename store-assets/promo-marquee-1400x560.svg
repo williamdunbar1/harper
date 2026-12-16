@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1400" height="560" viewBox="0 0 1400 560">
+  <rect width="1400" height="560" fill="#09090b"/>
+
+  <image href="../ext/icons/icon128.png" x="76" y="61" width="76" height="76"/>
+  <text x="174" y="112" fill="#f4f4f5" font-family="Segoe UI, Arial, sans-serif" font-size="31" font-weight="650">Harper PT-BR</text>
+
+  <text x="80" y="194" fill="#4ade80" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="650" letter-spacing="1.4">ESCRITA EM PORTUGUÊS DO BRASIL</text>
+  <text x="78" y="274" fill="#f4f4f5" font-family="Segoe UI, Arial, sans-serif" font-size="61" font-weight="650" letter-spacing="-1.7">Português do Brasil,</text>
+  <text x="78" y="348" fill="#f4f4f5" font-family="Segoe UI, Arial, sans-serif" font-size="61" font-weight="650" letter-spacing="-1.7">com <tspan fill="#4ade80">mais clareza.</tspan></text>
+  <text x="82" y="414" fill="#c4c4cc" font-family="Segoe UI, Arial, sans-serif" font-size="22">Correção ortográfica e pontuação</text>
+  <text x="82" y="447" fill="#c4c4cc" font-family="Segoe UI, Arial, sans-serif" font-size="22">enquanto você escreve.</text>
+
+  <path d="M858 74V486" stroke="#3f3f46" stroke-width="1"/>
+
+  <text x="918" y="145" fill="#a1a1aa" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="650" letter-spacing="1.2">MOTOR LOCAL</text>
+  <text x="918" y="193" fill="#f4f4f5" font-family="Segoe UI, Arial, sans-serif" font-size="29" font-weight="600">Rust + WebAssembly</text>
+  <text x="918" y="229" fill="#4ade80" font-family="Segoe UI, Arial, sans-serif" font-size="19" font-weight="550">Funciona offline</text>
+
+  <path d="M918 271H1318" stroke="#3f3f46" stroke-width="1"/>
+
+  <text x="918" y="326" fill="#a1a1aa" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="650" letter-spacing="1.2">SEGUNDA CAMADA</text>
+  <text x="918" y="374" fill="#f4f4f5" font-family="Segoe UI, Arial, sans-serif" font-size="29" font-weight="600">Revisão por IA</text>
+  <text x="918" y="410" fill="#c4c4cc" font-family="Segoe UI, Arial, sans-serif" font-size="19">Opcional, sob demanda.</text>
+</svg>

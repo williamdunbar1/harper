@@ -846,6 +846,19 @@ test('options: sanitizeDomain aceita localhost, IPv4 válido e limpa hash/user',
   assert.equal(opt.sanitizeDomain('invalido'), '');
 });
 
+test('options: modo de sites expõe a seleção em aria-pressed', () => {
+  const { doc } = loadOptions();
+  const allSites = doc.getElementById('optModeAll');
+  const onlySites = doc.getElementById('optModeOnly');
+
+  assert.equal(allSites.getAttribute('aria-pressed'), 'true');
+  assert.equal(onlySites.getAttribute('aria-pressed'), 'false');
+
+  onlySites.click();
+  assert.equal(allSites.getAttribute('aria-pressed'), 'false');
+  assert.equal(onlySites.getAttribute('aria-pressed'), 'true');
+});
+
 test('options: renderização de cache e testador WASM não cria tags HTML (previne XSS)', async () => {
   const { opt, doc, chrome } = loadOptions({
     initialStorage: {
@@ -1206,6 +1219,13 @@ test('popup.js preenche siteLabel com textContent e preserva defaults de ai', as
   aiToggle.dispatchEvent({ type: 'change' });
   assert.equal(storageData.harperSettings.ai.enabled, true);
   assert.equal(storageData.harperSettings.ai.provider, 'groq');
+
+  const modeAll = doc.getElementById('modeAll');
+  const modeOnly = doc.getElementById('modeOnly');
+  assert.equal(modeAll.getAttribute('aria-pressed'), 'true');
+  modeOnly.click();
+  assert.equal(modeAll.getAttribute('aria-pressed'), 'false');
+  assert.equal(modeOnly.getAttribute('aria-pressed'), 'true');
 });
 
 test('popup.html mantém #aiEnabledToggle dentro de .commands e manifest.json não expõe web_accessible_resources', () => {
