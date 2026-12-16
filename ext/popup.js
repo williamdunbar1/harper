@@ -31,6 +31,8 @@ function saveSettings() {
 function render() {
   modeAllBtn.classList.toggle('active', settings.mode === 'all');
   modeOnlyBtn.classList.toggle('active', settings.mode === 'only');
+  modeAllBtn.setAttribute('aria-pressed', String(settings.mode === 'all'));
+  modeOnlyBtn.setAttribute('aria-pressed', String(settings.mode === 'only'));
 
   autoCorrectToggle.checked = Boolean(settings.autoCorrect);
   autoPunctuationToggle.checked = Boolean(settings.autoPunctuation);

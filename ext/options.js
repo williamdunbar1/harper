@@ -132,7 +132,11 @@ function sanitizeDomain(raw) {
 document.querySelectorAll('.nav-btn').forEach((btn) => {
   btn.addEventListener('click', () => {
     const tab = btn.dataset.tab;
-    document.querySelectorAll('.nav-btn').forEach((b) => b.classList.toggle('active', b === btn));
+    document.querySelectorAll('.nav-btn').forEach((b) => {
+      const current = b === btn;
+      b.classList.toggle('active', current);
+      b.setAttribute('aria-current', current ? 'page' : 'false');
+    });
     document.querySelectorAll('.section').forEach((sec) => {
       sec.classList.toggle('active', sec.id === `tab-${tab}`);
     });
@@ -154,6 +158,8 @@ function renderAll() {
   const isOnly = settings.mode === 'only';
   document.getElementById('optModeAll').classList.toggle('active', !isOnly);
   document.getElementById('optModeOnly').classList.toggle('active', isOnly);
+  document.getElementById('optModeAll').setAttribute('aria-pressed', String(!isOnly));
+  document.getElementById('optModeOnly').setAttribute('aria-pressed', String(isOnly));
   document.getElementById('sitesCardTitle').textContent = isOnly ? 'Sites permitidos' : 'Sites bloqueados';
   document.getElementById('sitesCardSub').textContent = isOnly
     ? 'A extensão fica ativa somente nestes domínios.'
@@ -178,6 +184,7 @@ function renderAll() {
       const rm = document.createElement('button');
       rm.type = 'button';
       rm.textContent = '×';
+      rm.setAttribute('aria-label', `Remover ${host} da lista`);
       rm.addEventListener('click', () => {
         if (isOnly) {
           settings.enabledSites = settings.enabledSites.filter((h) => h !== host);
@@ -267,6 +274,7 @@ function renderAll() {
       rm.type = 'button';
       rm.textContent = '×';
       rm.title = 'Remover gíria';
+      rm.setAttribute('aria-label', `Remover gíria ${k}`);
       rm.addEventListener('click', () => {
         const next = { ...(settings.slang || BUILTIN_SLANG) };
         delete next[k];
@@ -329,6 +337,7 @@ function renderAll() {
       rm.style.fontSize = '11px';
       rm.textContent = '×';
       rm.title = 'Esquecer este par';
+      rm.setAttribute('aria-label', `Esquecer o par ${item.orig} para ${item.corr}`);
       rm.addEventListener('click', () => {
         if (userCache.typoFreq[item.orig]) {
           delete userCache.typoFreq[item.orig][item.corr];
@@ -372,6 +381,7 @@ function renderAll() {
       rm.style.padding = '2px 8px';
       rm.style.fontSize = '11px';
       rm.textContent = '×';
+      rm.setAttribute('aria-label', `Remover ${word} do vocabulário`);
       rm.addEventListener('click', () => {
         delete userCache.wordFreq[word];
         saveCache('Palavra removida');
@@ -399,6 +409,7 @@ function renderAll() {
       const rm = document.createElement('button');
       rm.type = 'button';
       rm.textContent = '×';
+      rm.setAttribute('aria-label', `Remover ${word} das palavras ignoradas`);
       rm.addEventListener('click', () => {
         ignoredWords = ignoredWords.filter((w) => w !== word);
         chrome.storage.local.set({ ignoredWords }, () => showToast('Removida'));

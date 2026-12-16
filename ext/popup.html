@@ -2,16 +2,18 @@
 <html lang="pt-BR">
 <head>
   <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Harper PT-BR</title>
   <style>
     :root {
       --bg: #09090b;
       --surface: #18181b;
-      --surface-2: #27272a;
-      --border: rgba(255, 255, 255, 0.08);
+      --surface-2: #232326;
+      --border: #2f2f34;
       --border-strong: #3f3f46;
       --text: #f4f4f5;
-      --muted: #a1a1aa;
-      --subtle: #71717a;
+      --muted: #c4c4cc;
+      --subtle: #a1a1aa;
       --green: #4ade80;
       --green-soft: rgba(74, 222, 128, 0.14);
       --green-border: rgba(74, 222, 128, 0.35);
@@ -273,30 +275,163 @@
       font-size: 10px;
       color: var(--muted);
     }
+
+    body {
+      width: 320px;
+      padding: 16px;
+      font-size: 13px;
+      line-height: 1.5;
+    }
+
+    .header {
+      margin-bottom: 16px;
+    }
+
+    .brand {
+      gap: 9px;
+      font-size: 15px;
+    }
+
+    .brand h1 { font-size: inherit; font-weight: 600; }
+
+    .dot { box-shadow: none; }
+
+    .badge {
+      padding: 4px 9px;
+      font-size: 11px;
+    }
+
+    .icon-btn {
+      width: 44px;
+      height: 44px;
+      border-radius: 10px;
+    }
+
+    .icon-btn:hover { border-color: var(--border-strong); }
+
+    .hero {
+      padding: 14px;
+      margin-bottom: 14px;
+      box-shadow: none;
+    }
+
+    .tabs {
+      gap: 4px;
+      margin-bottom: 14px;
+    }
+
+    .tab {
+      min-height: 44px;
+      padding: 8px 6px;
+      font-size: 12px;
+    }
+
+    .site-name {
+      font-size: 12.5px;
+      margin-bottom: 10px;
+    }
+
+    .btn-main {
+      min-height: 44px;
+      padding: 10px 12px;
+      font-size: 13px;
+      transition: filter 120ms ease-out, transform 120ms ease-out;
+    }
+
+    .commands {
+      padding: 4px 12px;
+    }
+
+    .commands-title {
+      padding: 7px 0 2px;
+      font-size: 13px;
+      font-weight: 600;
+    }
+
+    .row {
+      min-height: 48px;
+      padding: 5px 0;
+      color: var(--text);
+      font-size: 13px;
+    }
+
+    .switch {
+      width: 48px;
+      height: 48px;
+      margin: -4px -6px -4px 0;
+    }
+
+    .switch input {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      cursor: pointer;
+    }
+
+    .slider {
+      inset: auto;
+      left: 7px;
+      top: 14px;
+      width: 34px;
+      height: 20px;
+      pointer-events: none;
+    }
+
+    .footer {
+      margin-top: 12px;
+      font-size: 11.5px;
+    }
+
+    kbd {
+      padding: 4px 7px;
+      font-size: 11px;
+    }
+
+    button:focus-visible,
+    .switch input:focus-visible + .slider {
+      outline: 2px solid var(--green);
+      outline-offset: 3px;
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      *, *::before, *::after {
+        scroll-behavior: auto !important;
+        transition-duration: 0.01ms !important;
+        animation-duration: 0.01ms !important;
+        animation-iteration-count: 1 !important;
+      }
+    }
   </style>
 </head>
 <body>
   <div class="header">
     <div class="brand">
-      <span id="statusDot" class="dot"></span>
-      <span>Harper PT-BR</span>
+      <span id="statusDot" class="dot" aria-hidden="true"></span>
+      <h1>Harper PT-BR</h1>
     </div>
     <div class="header-right">
-      <span id="statusBadge" class="badge on">Ativo</span>
-      <button id="openOptionsBtn" class="icon-btn" type="button" title="Abrir configurações completas">⚙</button>
+      <span id="statusBadge" class="badge on" role="status" aria-live="polite">Ativo</span>
+      <button id="openOptionsBtn" class="icon-btn" type="button" title="Abrir configurações completas" aria-label="Abrir configurações completas">
+        <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M12 8.5a3.5 3.5 0 1 0 0 7 3.5 3.5 0 0 0 0-7Z" />
+          <path d="m19.4 15 .1.1a1.8 1.8 0 0 1-2.5 2.5l-.1-.1a1.8 1.8 0 0 0-3 .8v.2a1.8 1.8 0 0 1-3.6 0v-.2a1.8 1.8 0 0 0-3-.8l-.1.1a1.8 1.8 0 0 1-2.5-2.5l.1-.1a1.8 1.8 0 0 0-.8-3h-.2a1.8 1.8 0 0 1 0-3.6h.2a1.8 1.8 0 0 0 .8-3l-.1-.1a1.8 1.8 0 0 1 2.5-2.5l.1.1a1.8 1.8 0 0 0 3-.8v-.2a1.8 1.8 0 0 1 3.6 0v.2a1.8 1.8 0 0 0 3 .8l.1-.1a1.8 1.8 0 0 1 2.5 2.5l-.1.1a1.8 1.8 0 0 0 .8 3h.2a1.8 1.8 0 0 1 0 3.6h-.2a1.8 1.8 0 0 0-.8 3Z" />
+        </svg>
+      </button>
     </div>
   </div>
 
   <div class="hero">
-    <div class="tabs">
-      <button id="modeAll" class="tab active" type="button">Todos os sites</button>
-      <button id="modeOnly" class="tab" type="button">Só escolhidos</button>
+    <div class="tabs" role="group" aria-label="Onde Harper funciona">
+      <button id="modeAll" class="tab active" type="button" aria-pressed="true">Todos os sites</button>
+      <button id="modeOnly" class="tab" type="button" aria-pressed="false">Só escolhidos</button>
     </div>
-    <div id="siteLabel" class="site-name">Site atual: <strong>...</strong></div>
+    <div id="siteLabel" class="site-name" aria-live="polite">Site atual: <strong>...</strong></div>
     <button id="toggleSiteBtn" class="btn-main disable" type="button">Carregando...</button>
   </div>
 
   <div class="commands">
+    <h2 class="commands-title">Preferências rápidas</h2>
     <label class="row">
       <span>Corrigir ao apertar espaço</span>
       <span class="switch">
