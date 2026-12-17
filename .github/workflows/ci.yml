@@ -32,4 +32,4 @@ jobs:
           node-version: '22'
 
       - name: Executar testes da extensão JS
-        run: node --test tests/ext.test.mjs
+        run: node --test tests/*.test.mjs

@@ -5,6 +5,7 @@ const {
   DEFAULT_SETTINGS,
   mergeSettings,
   getOriginPermissionInfo,
+  DEFAULT_AI_WORKER_URL,
 } = globalThis.HARPER_DEFAULTS;
 
 const TAB_META = {
@@ -84,7 +85,7 @@ function sanitizeImportedCache(raw) {
     }
   }
 
-  return { wordFreq, typoFreq };
+  return { wordFreq, typoFreq, pairFreq: globalThis.HARPER_DEFAULTS.sanitizePairs(raw?.pairFreq) };
 }
 
 let settings = mergeSettings();
@@ -151,6 +152,7 @@ function renderAll() {
   // Toggles gerais
   document.getElementById('optAutoCorrect').checked = Boolean(settings.autoCorrect);
   document.getElementById('optAutoPunctuation').checked = Boolean(settings.autoPunctuation);
+  document.getElementById('optNextWordPrediction').checked = Boolean(settings.nextWordPrediction);
   document.getElementById('optExpandSlang').checked = Boolean(settings.expandSlang);
   document.getElementById('optSkipEnglish').checked = Boolean(settings.skipEnglish);
 
@@ -384,6 +386,9 @@ function renderAll() {
       rm.setAttribute('aria-label', `Remover ${word} do vocabulário`);
       rm.addEventListener('click', () => {
         delete userCache.wordFreq[word];
+        for (const key of Object.keys(userCache.pairFreq || {})) {
+          if (key.split(' ').includes(word)) delete userCache.pairFreq[key];
+        }
         saveCache('Palavra removida');
         renderAll();
       });
@@ -424,6 +429,18 @@ function renderAll() {
   const ai = settings.ai || DEFAULT_SETTINGS.ai;
   document.getElementById('optAiEnabled').checked = Boolean(ai.enabled);
   document.getElementById('optAiAutoPause').checked = Boolean(ai.autoAfterPause);
+  const reviewMode = document.getElementById('optAiReviewMode');
+  if (reviewMode) {
+    reviewMode.value = !ai.enabled ? 'off' : ai.autoAfterPause ? 'auto' : 'manual';
+  }
+  const aiMode = ai.aiMode === 'custom' ? 'custom' : 'default';
+  if (document.getElementById('optAiMode')) document.getElementById('optAiMode').value = aiMode;
+  const defaultCard = document.getElementById('defaultAiCard');
+  if (defaultCard) defaultCard.style.display = aiMode === 'default' ? 'block' : 'none';
+  const customCard = document.getElementById('customAiCard');
+  if (customCard) customCard.style.display = aiMode === 'custom' ? 'block' : 'none';
+  const workerUrl = document.getElementById('optAiWorkerUrl');
+  if (workerUrl) workerUrl.value = ai.workerUrl || DEFAULT_AI_WORKER_URL;
   if (!aiFormDirty) {
     document.getElementById('optAiProvider').value = ai.provider || 'groq';
     document.getElementById('optAiModel').value = ai.model || '';
@@ -442,6 +459,7 @@ function renderAll() {
 [
   ['optAutoCorrect', 'autoCorrect'],
   ['optAutoPunctuation', 'autoPunctuation'],
+  ['optNextWordPrediction', 'nextWordPrediction'],
   ['optExpandSlang', 'expandSlang'],
   ['optSkipEnglish', 'skipEnglish'],
 ].forEach(([id, key]) => {
@@ -550,8 +568,48 @@ document.getElementById('optAiEnabled')?.addEventListener('change', (e) => {
   renderAll();
 });
 
+document.getElementById('optAiReviewMode')?.addEventListener('change', (e) => {
+  const mode = ['auto', 'manual', 'off'].includes(e.target.value) ? e.target.value : 'manual';
+  const ai = settings.ai || DEFAULT_SETTINGS.ai;
+  const key = ai.aiMode === 'custom' ? 'customAutoAfterPause' : 'defaultAutoAfterPause';
+  const autoAfterPause = mode === 'auto';
+  settings.ai = {
+    ...ai,
+    enabled: mode !== 'off',
+    autoAfterPause: mode !== 'off' && autoAfterPause,
+    [key]: autoAfterPause,
+  };
+  saveSettings(mode === 'off' ? 'IA desligada' : mode === 'auto' ? 'IA automática em 1,5 s' : 'IA manual com Alt + I');
+  renderAll();
+});
+
+document.getElementById('optAiMode')?.addEventListener('change', (e) => {
+  const aiMode = e.target.value === 'custom' ? 'custom' : 'default';
+  settings.ai = {
+    ...(settings.ai || DEFAULT_SETTINGS.ai),
+    aiMode,
+    autoAfterPause: aiMode === 'custom' ? settings.ai.customAutoAfterPause : settings.ai.defaultAutoAfterPause,
+  };
+  aiFormDirty = true;
+  saveSettings(aiMode === 'default' ? 'IA padrão selecionada' : 'API key própria selecionada');
+  renderAll();
+});
+
+document.getElementById('switchCustomAiBtn')?.addEventListener('click', () => {
+  settings.ai = { ...(settings.ai || DEFAULT_SETTINGS.ai), aiMode: 'custom', autoAfterPause: Boolean(settings.ai?.customAutoAfterPause) };
+  aiFormDirty = true;
+  saveSettings('API key própria selecionada');
+  renderAll();
+});
+
+document.getElementById('optAiWorkerUrl')?.addEventListener('input', (e) => {
+  aiFormDirty = true;
+  settings.ai = { ...(settings.ai || DEFAULT_SETTINGS.ai), workerUrl: e.target.value.trim() };
+});
+
 document.getElementById('optAiAutoPause')?.addEventListener('change', (e) => {
-  settings.ai = { ...(settings.ai || DEFAULT_SETTINGS.ai), autoAfterPause: e.target.checked };
+  const key = settings.ai.aiMode === 'custom' ? 'customAutoAfterPause' : 'defaultAutoAfterPause';
+  settings.ai = { ...settings.ai, [key]: e.target.checked, autoAfterPause: e.target.checked };
   saveSettings();
 });
 
@@ -580,6 +638,10 @@ document.getElementById('toggleAiKeyBtn')?.addEventListener('click', (e) => {
 function readAiForm() {
   return {
     ...(settings.ai || DEFAULT_SETTINGS.ai),
+    aiMode: document.getElementById('optAiMode')?.value || settings.ai?.aiMode || 'default',
+    workerUrl: document.getElementById('optAiWorkerUrl')?.value.trim()
+      || settings.ai?.workerUrl
+      || DEFAULT_AI_WORKER_URL,
     enabled: document.getElementById('optAiEnabled').checked,
     autoAfterPause: document.getElementById('optAiAutoPause').checked,
     provider: document.getElementById('optAiProvider').value,
@@ -615,6 +677,41 @@ async function ensureHostPermissionForUrl(rawUrl) {
     };
   }
 }
+
+document.getElementById('testDefaultAiBtn')?.addEventListener('click', async () => {
+  const statusEl = document.getElementById('defaultAiStatus');
+  const aiConfig = {
+    ...settings.ai,
+    aiMode: 'default',
+    autoAfterPause: settings.ai.defaultAutoAfterPause,
+    workerUrl: document.getElementById('optAiWorkerUrl').value.trim(),
+  };
+  if (aiConfig.workerUrl) {
+    const permission = await ensureHostPermissionForUrl(aiConfig.workerUrl);
+    if (!permission.ok) {
+      statusEl.textContent = permission.error;
+      return;
+    }
+  }
+  settings.ai = aiConfig;
+  saveSettings('URL da IA padrão salva');
+  if (!String(aiConfig.workerUrl || '').trim()) {
+    statusEl.style.color = '#fda4af';
+    statusEl.textContent = 'Informe a URL publicada do Worker antes do teste.';
+    return;
+  }
+  statusEl.style.color = '#a1a1aa';
+  statusEl.textContent = 'Testando Worker padrão...';
+  chrome.runtime.sendMessage({ type: 'AI_TEST', aiConfig }, (res) => {
+    if (chrome.runtime.lastError || !res?.ok) {
+      statusEl.style.color = '#fda4af';
+      statusEl.textContent = `Erro: ${res?.error || chrome.runtime.lastError?.message || 'falha na requisição'}`;
+      return;
+    }
+    statusEl.style.color = '#4ade80';
+    statusEl.textContent = `Conectado (${res.ms} ms) → "${res.corrected}"`;
+  });
+});
 
 document.getElementById('saveAiBtn')?.addEventListener('click', async () => {
   const statusEl = document.getElementById('aiTestStatus');

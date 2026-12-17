@@ -827,6 +827,8 @@
       }
     }
   </style>
+  <link rel="stylesheet" href="controls.css" />
+  <link rel="stylesheet" href="options-nav.css" />
 </head>
 <body>
   <div class="layout">
@@ -835,9 +837,10 @@
         <div class="brand-left">
           <span>Harper PT-BR</span>
         </div>
-        <span class="version">v1.0.2</span>
+        <span class="version">v1.1.2</span>
       </div>
       <nav class="nav" aria-label="Seções de configurações">
+        <span class="nav-indicator" aria-hidden="true"></span>
         <button class="nav-btn active" data-tab="general" aria-controls="tab-general" aria-current="page" type="button">Geral & Motor</button>
         <button class="nav-btn" data-tab="sites" aria-controls="tab-sites" type="button">
           <span>Sites</span>
@@ -897,6 +900,17 @@
           </div>
 
           <div class="setting-row">
+            <label class="setting-info" for="optNextWordPrediction">
+              <strong>Predição da próxima palavra</strong>
+              <span>Completa a partir de duas letras ou sugere a próxima palavra. Tab e seta para a direita aceitam sem acrescentar espaço. O processamento é local.</span>
+            </label>
+            <span class="switch">
+              <input id="optNextWordPrediction" type="checkbox" />
+              <span class="slider"></span>
+            </span>
+          </div>
+
+          <div class="setting-row">
             <label class="setting-info" for="optExpandSlang">
               <strong>Expandir gírias de chat</strong>
               <span>Converte abreviações como <code>vc</code>, <code>tb</code>, <code>fds</code>, <code>qnd</code> e <code>pq</code> ao apertar espaço.</span>
@@ -939,7 +953,7 @@
             <kbd>Esc</kbd>
           </div>
           <div class="setting-row">
-            <div class="setting-info"><strong>Desfazer última autocorreção ou revisão automática da IA</strong></div>
+            <div class="setting-info"><strong>Desfazer última autocorreção ou revisão aplicada da IA</strong></div>
             <kbd>Ctrl + Z</kbd>
           </div>
         </div>
@@ -1073,32 +1087,52 @@
       <section id="tab-ai" class="section" aria-labelledby="pageTitle">
         <div class="card">
           <h2 class="card-title">Camada de revisão por IA</h2>
-          <div class="card-sub">Atua em paralelo ao WASM para concordância, crase e fluidez. Acione com <kbd>Alt + I</kbd> ou automaticamente após pausa na digitação.</div>
+          <div class="card-sub">Escolha a IA padrão do Harper ou use sua própria chave. O corretor offline continua disponível.</div>
 
-          <div class="setting-row">
-            <label class="setting-info" for="optAiEnabled">
-              <strong>Ativar camada de IA</strong>
-              <span>Habilita a revisão contextual usando o provedor e modelo configurados abaixo.</span>
+          <div class="field-grid ai-fields" style="margin-bottom:14px;">
+            <label class="field">
+              <span class="field-label">Modo de IA</span>
+              <select id="optAiMode" class="input">
+                <option value="default">IA Padrão do Harper (sem chave · Groq)</option>
+                <option value="custom">Usar minha própria API Key</option>
+              </select>
             </label>
-            <span class="switch">
-              <input id="optAiEnabled" type="checkbox" />
-              <span class="slider"></span>
-            </span>
           </div>
 
-          <div class="setting-row">
-            <label class="setting-info" for="optAiAutoPause">
-              <strong>Revisar automaticamente após pausa (1,5s)</strong>
-              <span>Envia frases com 2+ palavras automaticamente quando você parar de digitar. Desligado = apenas sob demanda (<kbd>Alt + I</kbd>).</span>
+          <div class="field-grid ai-fields" style="margin-bottom:14px;">
+            <label class="field">
+              <span class="field-label">Comportamento da revisão</span>
+              <select id="optAiReviewMode" class="input">
+                <option value="auto">Auto · 1,5 s</option>
+                <option value="manual">Só Alt + I</option>
+                <option value="off">Desligada</option>
+              </select>
             </label>
-            <span class="switch">
-              <input id="optAiAutoPause" type="checkbox" />
-              <span class="slider"></span>
-            </span>
+          </div>
+          <div class="setting-row" style="display:none;">
+            <input id="optAiEnabled" type="checkbox" />
+            <input id="optAiAutoPause" type="checkbox" />
           </div>
         </div>
 
-        <div class="card">
+        <div id="defaultAiCard" class="card">
+          <h2 class="card-title">IA padrão do Harper</h2>
+          <div class="card-sub">A revisão envia o trecho e o contexto ao Worker configurado, que consulta a Groq por padrão. Testar conexão envia uma frase de exemplo e consome cota.</div>
+          <div class="field" style="margin-bottom:10px;">
+            <label class="field-label" for="optAiWorkerUrl">URL do Worker publicado</label>
+            <input id="optAiWorkerUrl" class="input" type="url" placeholder="https://seu-worker.workers.dev" />
+          </div>
+          <div class="card-sub" style="margin:8px 0 12px;">
+            O Worker recebe o trecho e seu contexto curto. A cota diária usa seu IP e um identificador persistente da instalação.
+          </div>
+          <div class="button-row" style="align-items:center;">
+            <button id="testDefaultAiBtn" class="btn" type="button">Testar conexão</button>
+            <button id="switchCustomAiBtn" class="btn" type="button">Usar minha própria API Key</button>
+            <span id="defaultAiStatus" class="section-desc" role="status" aria-live="polite" style="margin:0;"></span>
+          </div>
+        </div>
+
+        <div id="customAiCard" class="card">
           <h2 class="card-title">Provedor e credenciais</h2>
           <div class="card-sub">A chave fica salva apenas localmente no navegador e não é incluída no arquivo de backup.</div>
 
@@ -1168,5 +1202,6 @@
 
   <script src="defaults.js"></script>
   <script src="options.js"></script>
+  <script src="options-nav.js"></script>
 </body>
 </html>

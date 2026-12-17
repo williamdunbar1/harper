@@ -4,11 +4,12 @@ const {
   AI_CONTEXT_AFTER_CHARS,
   SLANG_MAP,
   DEFAULT_SETTINGS,
-  mergeSettings,
+  mergeSettings, permitsReview, reviewDestination,
 } = globalThis.HARPER_DEFAULTS;
 const ALLOWED_INPUT_TYPES = new Set(['', 'text', 'search']);
 const WORD_DELIMITERS = /[\s\u00A0.,!?;:]/;
 const DEBOUNCE_MS = 220;
+const PREDICT_DEBOUNCE_MS = 140;
 
 const EN_COMMON_WORDS = new Set([
   'the', 'and', 'you', 'your', 'for', 'with', 'this', 'that', 'have', 'from',
@@ -123,7 +124,8 @@ let sessionIgnored = new Set();
 let isComposing = false;
 let isAutoApplying = false;
 let lastAutoFix = null;
-let lastAiAutoFix = null;
+let aiEdit = null;
+let pendingAi = null;
 let aiTimer = null;
 let aiSuggestion = null;
 let aiLoading = false;
@@ -131,6 +133,12 @@ let aiError = '';
 let lastAiText = '';
 let aiRequestSeq = 0;
 let repositionRaf = null;
+let predictionEl = null;
+let predictionMirror = null;
+let predictionSuggestion = null;
+let pendingPrediction = null;
+let predictionTimer = null;
+let predictionRequestSeq = 0;
 
 function getEffectiveHostname() {
   try {
@@ -161,17 +169,24 @@ try {
       if (Array.isArray(res?.ignoredWords)) ignoredWords = new Set(res.ignoredWords);
       if (res?.harperSettings) settings = mergeSettings(res.harperSettings);
       if (!isExtensionEnabledHere()) hideUI(true);
+      else if (settings.nextWordPrediction !== true) clearPrediction();
     });
 
     chrome.storage.onChanged.addListener((changes, area) => {
       if (area !== 'local') return;
-      if (changes.harperSettings?.newValue) {
+      if (changes.harperSettings) {
+        cancelReview();
+        lastAiText = '';
         settings = mergeSettings(changes.harperSettings.newValue);
         if (!isExtensionEnabledHere()) {
           clearTimeout(debounceTimer);
           hideUI(true);
+        } else if (settings.nextWordPrediction !== true) {
+          clearPrediction();
         }
+        if (activeEl && isExtensionEnabledHere()) renderLints(activeEl, currentLints, lastMs);
       }
+      if (changes.ignoredWords || (changes.harperUserCache && !changes.harperUserCache.newValue)) clearPrediction();
       if (Array.isArray(changes.ignoredWords?.newValue)) {
         ignoredWords = new Set(changes.ignoredWords.newValue);
       }
@@ -191,7 +206,8 @@ function saveIgnoredWord(word) {
 }
 
 function sendLearnCorrection(original, correction, rule, weight = 1) {
-  if (!chrome.runtime?.id || rule !== 'ortografia') return;
+  if (!chrome.runtime?.id || rule !== 'ortografia' || !activeEl || privateField(activeEl) ||
+      unsafeLine(extractText(activeEl)) || settings.learning === false) return;
   chrome.runtime.sendMessage(
     { type: 'LEARN_CORRECTION', original, correction, rule, weight },
     () => void chrome.runtime.lastError
@@ -339,6 +355,7 @@ function isRepeatedCharCollapse(origFolded, replFolded) {
 
 function canAutoCorrectLint(text, lint) {
   if (!lint.suggestions?.length) return false;
+  if (lint.rule === 'capitalizacao_frase' && !settings.autoPunctuation) return false;
   if (lint.rule === 'concordancia_nominal') return false;
   if (lint.rule !== 'ortografia') return true;
 
@@ -472,6 +489,11 @@ function tryDoubleSpacePeriod(el, text, caret) {
   return true;
 }
 
+function capitalizeInitial(word) {
+  return /^\p{Ll}/u.test(word) && !/\p{Lu}/u.test(word)
+    ? word[0].toUpperCase() + word.slice(1) : word;
+}
+
 function applyAutoPunctuation(el, text, caret) {
   if (!settings.autoPunctuation || caret === null || caret < 2) return false;
   if (!WORD_DELIMITERS.test(text[caret - 1])) return false;
@@ -505,7 +527,8 @@ function applyAutoPunctuation(el, text, caret) {
 
   // 1. Maiúscula automática no início da mensagem, nova linha ou após . ! ?
   if (isSentenceStart && !isSpecialToken && /^\p{Ll}/u.test(clause) && !/\s/.test(clause)) {
-    const cap = clause[0].toUpperCase() + clause.slice(1);
+    const cap = capitalizeInitial(clause);
+    if (cap === clause) return false;
     applySingleSpan(el, { start: clauseTextStart, end: curCaret - 1 }, cap);
     setCaretOffset(el, curCaret);
     curText = extractText(el);
@@ -642,7 +665,10 @@ function findSentenceRange(text, caretOffset) {
   const textStr = String(text || '');
   if (!textStr) return { start: 0, end: 0 };
 
-  const caret = Math.max(0, Math.min(textStr.length, caretOffset ?? textStr.length));
+  let caret = Math.max(0, Math.min(textStr.length, caretOffset ?? textStr.length));
+  // Após o ponto e espaços finais, o alvo ainda é a frase recém-terminada.
+  const tail = textStr.slice(0, caret).match(/[.!?][ \u00a0]*$/);
+  if (tail) caret -= tail[0].length;
   const punctuation = /[.!?\n]/;
   let start = 0;
   for (let i = caret - 1; i >= 0; i--) {
@@ -949,15 +975,12 @@ function runAutoCorrect(el, sentText, origCaret) {
     return;
   }
 
-  const completed = getCompletedToken(sentText, origCaret);
-  const completedWord = completed && /^[-\p{L}]+$/u.test(completed.raw) ? completed.raw : '';
-
   chrome.runtime.sendMessage(
-    { type: 'ANALYZE_TEXT', text: sentText, completedWord },
+    { type: 'ANALYZE_TEXT', text: sentText },
     (response) => {
       if (chrome.runtime.lastError || !response?.ok) return;
       if (!isExtensionEnabledHere() || !isElementFocused(el)) return;
-      if (extractText(el) !== sentText) return;
+      if (extractText(el) !== sentText || getCaretOffset(el) !== origCaret || isComposing) return;
 
       const filtered = filterIgnoredLints(sentText, response.lints);
       const readyToFix = filtered.filter((lint) => {
@@ -996,12 +1019,14 @@ function runAutoCorrect(el, sentText, origCaret) {
         } else {
           hideUI();
         }
+        syncLocalEdit(el, sentText);
         return;
       }
 
       if (applyAutoPunctuation(el, sentText, origCaret)) {
         if (filtered.length > 0) scheduleCheck(el);
         else hideUI();
+        syncLocalEdit(el, sentText);
         return;
       }
 
@@ -1010,37 +1035,54 @@ function runAutoCorrect(el, sentText, origCaret) {
   );
 }
 
-function restoreAiAutoFix(el) {
-  if (!lastAiAutoFix || lastAiAutoFix.el !== el) return false;
-  const snapshot = lastAiAutoFix;
-  lastAiAutoFix = null;
-  clearTimeout(aiTimer);
-  if (extractText(el) !== snapshot.applied) return false;
-
-  applySingleSpan(el, { start: 0, end: snapshot.applied.length }, snapshot.original);
-  setCaretOffset(el, snapshot.caret);
-  lastAiText = snapshot.original.trim();
-  aiSuggestion = null;
-  aiError = 'Revisão automática da IA desfeita.';
-  isMinimized = false;
-  renderLints(el, currentLints, lastMs);
-  setTimeout(() => {
-    if (aiError === 'Revisão automática da IA desfeita.') {
-      aiError = '';
-      renderLints(el, currentLints, lastMs);
-    }
-  }, 1600);
-  return true;
+function canReviewField(el, allowControl = false) {
+  const ownsFocus = isElementFocused(el) || (allowControl && document.activeElement === uiHost);
+  return el && el.isConnected && el === activeEl && ownsFocus && !privateField(el) &&
+    !document.hidden && !isComposing && isExtensionEnabledHere();
 }
 
-function requestAiReview(el, { forceExpand = false, autoApply = false } = {}) {
-  if (!isExtensionEnabledHere() || !settings.ai?.enabled || !chrome.runtime?.id || !isElementFocused(el)) return;
+function pauseConfigured(ai) {
+  return ai.aiMode === 'default' ? Boolean(ai.workerUrl?.trim()) :
+    Boolean(ai.baseUrl?.trim() && ai.model?.trim() &&
+      (ai.apiKey?.trim() || ['custom', 'ollama'].includes(ai.provider)));
+}
+
+function sensitiveReview(text) {
+  return /\b(?:senha|password|secret|bearer|token|api[ _-]?key|segredo|otp|pin|cpf|cvv|chave|c[oó]digo)\b|(?:\d[ .-]?){6,}|\S+@\S+|https?:\/\/|www\.|[A-Za-z0-9_-]{32,}/iu.test(text);
+}
+
+function reviewCurrent(el, snapshot) {
+  if (!canReviewField(el, snapshot === aiSuggestion) || extractText(el) !== snapshot.sentText) return false;
+  if (snapshot === aiSuggestion && document.activeElement === uiHost) return true;
+  const current = buildAiReviewRequest(el);
+  return current.targetStart === snapshot.targetStart && current.targetEnd === snapshot.targetEnd;
+}
+
+function cancelReview() {
+  aiEdit = null;
+  clearTimeout(aiTimer);
+  pendingAi = null;
+  aiRequestSeq++;
+  aiLoading = false;
+  aiSuggestion = null;
+  aiError = '';
+}
+
+function requestAiReview(el, trigger, destination = reviewDestination(settings.ai)) {
+  const pause = trigger === 'pause';
+  const forceExpand = trigger === 'shortcut';
+  if (!permitsReview(settings.ai, trigger, destination) || !isExtensionEnabledHere() ||
+      !chrome.runtime?.id || !canReviewField(el)) return;
+  clearTimeout(aiTimer);
+  pendingAi = null;
 
   const sentText = extractText(el);
   const review = buildAiReviewRequest(el);
+  if (pause && (!pauseConfigured(settings.ai) || sensitiveReview(sentText) || unsafeLine(sentText))) return;
   if (
     review.contextBefore.length + review.targetText.length + review.contextAfter.length > AI_MAX_CHARS
   ) {
+    if (pause) return;
     clearTimeout(aiTimer);
     aiRequestSeq++;
     aiLoading = false;
@@ -1051,31 +1093,32 @@ function requestAiReview(el, { forceExpand = false, autoApply = false } = {}) {
     return;
   }
 
+  if (pause && settings.ai.aiMode === 'default' &&
+      review.contextBefore.length + review.targetText.length + review.contextAfter.length > 2500) return;
   const trimmed = sentText.trim();
   const targetTrimmed = review.targetText.trim();
   if (!targetTrimmed) return;
   const wordCount = (targetTrimmed.match(/[\p{L}\p{N}]+/gu) || []).length;
   if (trimmed.length < 6 || wordCount < 2 || isLikelyEnglish(trimmed)) return;
-  if (autoApply && trimmed === lastAiText) return;
+  const reviewKey = JSON.stringify([review.targetStart, targetTrimmed]);
+  if (pause && reviewKey === lastAiText) return;
+  lastAiText = reviewKey;
 
   const reqId = ++aiRequestSeq;
-  aiLoading = true;
+  aiLoading = !pause;
   aiError = '';
   aiSuggestion = null;
   if (forceExpand) isMinimized = false;
   renderLints(el, currentLints, lastMs);
 
   chrome.runtime.sendMessage(
-    { type: 'AI_REVIEW', text: review.targetText, review },
+    { type: 'AI_REVIEW', trigger, destination, text: review.targetText, review },
     (res) => {
-    if (reqId !== aiRequestSeq) return;
+    if (reqId !== aiRequestSeq || !permitsReview(settings.ai, trigger, destination)) return;
     aiLoading = false;
-    if (!isExtensionEnabledHere() || !isElementFocused(el)) {
-      hideUI();
-      return;
-    }
-    if (extractText(el).trim() !== trimmed) {
-      renderLints(el, currentLints, lastMs);
+    if (!reviewCurrent(el, { ...review, sentText })) {
+      cancelReview();
+      if (isElementFocused(el)) renderLints(el, currentLints, lastMs);
       return;
     }
 
@@ -1087,7 +1130,6 @@ function requestAiReview(el, { forceExpand = false, autoApply = false } = {}) {
 
     const corrected = String(res.corrected || '').trim();
     if (!corrected || corrected === targetTrimmed) {
-      lastAiText = trimmed;
       if (forceExpand) {
         aiError = `IA: texto correto (${res.ms} ms)`;
         renderLints(el, currentLints, lastMs);
@@ -1103,68 +1145,51 @@ function requestAiReview(el, { forceExpand = false, autoApply = false } = {}) {
       return;
     }
 
-    if (autoApply) {
-      const cur = extractText(el);
-      const origCaret = getCaretOffset(el);
-      const finalText = cur.slice(0, review.targetStart) + corrected + cur.slice(review.targetEnd);
-      lastAiText = finalText.trim();
-      applySingleSpan(
-        el,
-        { start: review.targetStart, end: review.targetEnd },
-        corrected
-      );
-      setCaretOffset(el, review.targetStart + corrected.length);
-      lastAiAutoFix = {
-        el,
-        original: cur,
-        applied: finalText,
-        caret: origCaret !== null ? origCaret : cur.length,
-        time: Date.now(),
-      };
-      currentLints = [];
-      aiSuggestion = null;
-      aiError = `✨ IA corrigiu (${res.ms} ms) · Ctrl+Z para desfazer`;
-      isMinimized = false;
-      renderLints(el, [], lastMs);
-      setTimeout(() => {
-        if (aiError.startsWith('✨ IA corrigiu')) {
-          aiError = '';
-          renderLints(el, currentLints, lastMs);
-        }
-      }, 2200);
-      return;
-    }
-
     aiSuggestion = {
+      el, sentText, destination, reqId, trigger,
       original: review.targetText,
       corrected,
       ms: res.ms,
       targetStart: review.targetStart,
       targetEnd: review.targetEnd,
     };
-    if (forceExpand) isMinimized = false;
+    isMinimized = false;
     renderLints(el, currentLints, lastMs);
   });
 }
 
 function scheduleAiCheck(el) {
   clearTimeout(aiTimer);
-  if (!settings.ai?.enabled || !settings.ai?.autoAfterPause) return;
+  const destination = reviewDestination(settings.ai);
+  if (!canReviewField(el) || !pauseConfigured(settings.ai) ||
+      !permitsReview(settings.ai, 'pause', destination)) return;
+  const snapshot = { el, sentText: extractText(el), ...buildAiReviewRequest(el) };
+  pendingAi = snapshot;
   aiTimer = setTimeout(() => {
-    const raw = extractText(el);
-    const trimmed = raw.trim();
-    const words = (trimmed.match(/[\p{L}\p{N}]+/gu) || []).length;
-    if (trimmed.length >= 6 && raw.length <= AI_MAX_CHARS && words >= 2 && trimmed !== lastAiText) {
-      requestAiReview(el, { forceExpand: false, autoApply: true });
-    }
+    if (pendingAi !== snapshot) return;
+    pendingAi = null;
+    if (reviewCurrent(el, snapshot)) requestAiReview(el, 'pause', destination);
   }, 1500);
 }
 
+// Uma correção local da mesma edição não reinicia o prazo de 1,5 s.
+function syncLocalEdit(el, original) {
+  if (pendingAi?.el === el && pendingAi.sentText === original) {
+    Object.assign(pendingAi, { sentText: extractText(el) }, buildAiReviewRequest(el));
+  }
+  schedulePrediction(el);
+}
+
 function ensureUI() {
-  if (uiHost) return;
+  if (uiHost) {
+    if (!uiHost.isConnected && document.documentElement) {
+      document.documentElement.appendChild(uiHost);
+    }
+    return;
+  }
 
   uiHost = document.createElement('div');
-  uiHost.style.cssText = 'position:fixed;z-index:2147483647;pointer-events:none;top:0;left:0;';
+  uiHost.style.cssText = 'all:initial;position:fixed;z-index:2147483647;pointer-events:none;top:0;left:0;width:0;height:0;overflow:visible;';
   const shadow = uiHost.attachShadow({ mode: 'open' });
 
   const style = document.createElement('style');
@@ -1209,6 +1234,10 @@ function ensureUI() {
       border-radius: 999px; padding: 2px 8px; font: 11px/1.4 system-ui, -apple-system, sans-serif; cursor: pointer;
     }
     .btn-ignore:hover { color: #e4e4e7; background: rgba(255, 255, 255, 0.06); }
+    .review-actions button { min-height: 44px; font-size: 13px; border-radius: 8px; padding-inline: 12px; }
+    .review-actions .btn-ignore { color: #c4c4cc; }
+    .review-actions button:focus-visible { outline: 2px solid #4ade80; outline-offset: 1px; }
+    .panel { max-height: calc(100vh - 36px); overflow-y: auto; overflow-wrap: anywhere; }
     .pill {
       position: fixed; pointer-events: auto; display: none; align-items: center; gap: 5px;
       height: 24px; padding: 0 8px 0 7px; border-radius: 999px;
@@ -1221,6 +1250,36 @@ function ensureUI() {
     .pill:hover { background: rgba(39, 39, 42, 0.98); border-color: rgba(74, 222, 128, 0.4); }
     .pill-count { color: #4ade80; font-weight: 600; }
     .chevron { width: 12px; height: 12px; stroke: currentColor; fill: none; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+    .prediction {
+      position: fixed;
+      pointer-events: none;
+      user-select: none;
+      -webkit-user-select: none;
+      display: none;
+      align-items: center;
+      margin: 0;
+      padding: 0;
+      border: 0;
+      background: transparent;
+      color: rgba(113, 113, 122, 0.72);
+      font: 14px/1.4 system-ui, -apple-system, sans-serif;
+      white-space: pre;
+      overflow: hidden;
+      text-overflow: clip;
+      box-sizing: border-box;
+    }
+    .prediction.visible { display: inline-flex; }
+    .prediction-mirror {
+      position: fixed;
+      top: -9999px;
+      left: -9999px;
+      visibility: hidden;
+      pointer-events: none;
+      margin: 0;
+      padding: 0;
+      border: 0;
+      box-sizing: content-box;
+    }
   `;
 
   underlineLayer = document.createElement('div');
@@ -1241,14 +1300,22 @@ function ensureUI() {
     }
   });
 
-  shadow.append(style, underlineLayer, uiPanel, uiPill);
+  predictionEl = document.createElement('div');
+  predictionEl.className = 'prediction';
+  predictionEl.setAttribute('aria-hidden', 'true');
+
+  predictionMirror = document.createElement('div');
+  predictionMirror.className = 'prediction-mirror';
+  predictionMirror.setAttribute('aria-hidden', 'true');
+
+  shadow.append(style, underlineLayer, uiPanel, uiPill, predictionEl, predictionMirror);
   document.documentElement.appendChild(uiHost);
 }
 
 function hideUI(cancelAi = false) {
   if (cancelAi) {
-    clearTimeout(aiTimer);
-    aiRequestSeq++;
+    cancelReview();
+    clearPrediction();
   }
   currentLints = [];
   aiSuggestion = null;
@@ -1304,7 +1371,7 @@ function positionTarget(el, targetEl) {
 
 function renderLints(el, lints, ms) {
   if (!isExtensionEnabledHere()) {
-    hideUI();
+    hideUI(true);
     return;
   }
 
@@ -1385,12 +1452,7 @@ function renderLints(el, lints, ms) {
       msg.textContent = '✨ Revisando com IA...';
       aiBox.appendChild(msg);
     } else if (aiError) {
-      const okColor =
-        aiError.startsWith('IA: texto correto') ||
-        aiError.startsWith('✨ IA corrigiu') ||
-        aiError.startsWith('Revisão automática da IA desfeita')
-          ? '#4ade80'
-          : '#fda4af';
+      const okColor = aiError.startsWith('IA: texto correto') ? '#4ade80' : '#fda4af';
       const msg = document.createElement('div');
       msg.className = 'msg';
       msg.style.color = okColor;
@@ -1402,33 +1464,38 @@ function renderLints(el, lints, ms) {
       const badge = document.createElement('span');
       badge.style.color = '#4ade80';
       badge.style.fontWeight = '600';
-      badge.textContent = `✨ IA (${aiSuggestion.ms} ms): `;
+      badge.textContent = `IA (${aiSuggestion.ms} ms): `;
       msg.append(badge, document.createTextNode(aiSuggestion.corrected));
 
       const actions = document.createElement('div');
-      actions.className = 'actions';
+      actions.className = 'actions review-actions';
+      msg.setAttribute('role', 'status');
 
       const applyBtn = document.createElement('button');
       applyBtn.className = 'btn';
-      applyBtn.textContent = 'Aplicar revisão';
-      applyBtn.addEventListener('mousedown', (e) => {
-        e.preventDefault();
-        lastAiAutoFix = null;
-        const cur = extractText(el);
-        const start = Number.isInteger(aiSuggestion.targetStart) ? aiSuggestion.targetStart : 0;
-        const end = Number.isInteger(aiSuggestion.targetEnd) ? aiSuggestion.targetEnd : cur.length;
-        applySingleSpan(el, { start, end }, aiSuggestion.corrected);
-        setCaretOffset(el, start + aiSuggestion.corrected.length);
-        aiSuggestion = null;
+      applyBtn.type = 'button';
+      applyBtn.textContent = 'Aplicar';
+      const suggestion = aiSuggestion;
+      applyBtn.addEventListener('mousedown', e => e.preventDefault());
+      applyBtn.addEventListener('click', e => {
+        if (!e.isTrusted || suggestion !== aiSuggestion || suggestion.reqId !== aiRequestSeq ||
+            suggestion.el !== el || !permitsReview(settings.ai, suggestion.trigger, suggestion.destination) ||
+            !reviewCurrent(el, suggestion)) return;
+        const { targetStart: start, targetEnd: end, corrected } = suggestion;
+        hideUI(true);
+        if (!applySingleSpan(el, { start, end }, corrected)) return;
+        setCaretOffset(el, start + corrected.length);
         scheduleCheck(el);
       });
 
       const dismissBtn = document.createElement('button');
+      dismissBtn.type = 'button';
       dismissBtn.className = 'btn-ignore';
-      dismissBtn.textContent = 'Descartar';
-      dismissBtn.addEventListener('mousedown', (e) => {
-        e.preventDefault();
-        aiSuggestion = null;
+      dismissBtn.textContent = 'Dispensar';
+      dismissBtn.addEventListener('mousedown', e => e.preventDefault());
+      dismissBtn.addEventListener('click', e => {
+        if (!e.isTrusted || suggestion !== aiSuggestion) return;
+        cancelReview();
         renderLints(el, currentLints, lastMs);
       });
 
@@ -1491,10 +1558,481 @@ function renderLints(el, lints, ms) {
   uiPanel.style.visibility = 'visible';
 }
 
+function clearPrediction() {
+  pendingPrediction = null;
+  clearTimeout(predictionTimer);
+  predictionRequestSeq++;
+  predictionSuggestion = null;
+  if (predictionEl) {
+    predictionEl.classList.remove('visible');
+    predictionEl.textContent = '';
+  }
+}
+
+function parseCssPx(value) {
+  const n = parseFloat(value);
+  return Number.isFinite(n) ? n : 0;
+}
+
+function getGhostColor(styleEl) {
+  if (typeof window.getComputedStyle !== 'function' || !styleEl) {
+    return 'rgba(113, 113, 122, 0.72)';
+  }
+  try {
+    const color = window.getComputedStyle(styleEl).color || '';
+    const match = color.match(/rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/i);
+    if (match) {
+      const r = Number(match[1]);
+      const g = Number(match[2]);
+      const b = Number(match[3]);
+      const lum = 0.299 * r + 0.587 * g + 0.114 * b;
+      return lum >= 140 ? 'rgba(212, 212, 224, 0.52)' : 'rgba(90, 90, 102, 0.56)';
+    }
+  } catch (_) {}
+  return 'rgba(113, 113, 122, 0.72)';
+}
+
+function getVisibleClipRect(el, cs) {
+  const elRect = el.getBoundingClientRect();
+  let left = elRect.left + parseCssPx(cs?.borderLeftWidth) + parseCssPx(cs?.paddingLeft);
+  let right = elRect.right - parseCssPx(cs?.borderRightWidth) - parseCssPx(cs?.paddingRight);
+  let top = elRect.top + parseCssPx(cs?.borderTopWidth);
+  let bottom = elRect.bottom - parseCssPx(cs?.borderBottomWidth);
+
+  if (typeof window.getComputedStyle === 'function') {
+    let curr = el.parentElement || el.getRootNode?.()?.host || null;
+    let depth = 0;
+    while (curr && curr instanceof Element && curr !== document.documentElement && depth < 32) {
+      try {
+        const ccs = window.getComputedStyle(curr);
+        const clipX = /^(?:hidden|scroll|auto|clip)$/.test(ccs.overflowX || '');
+        const clipY = /^(?:hidden|scroll|auto|clip)$/.test(ccs.overflowY || '');
+        if (clipX || clipY) {
+          const r = curr.getBoundingClientRect();
+          if (clipX) {
+            left = Math.max(left, r.left);
+            right = Math.min(right, r.right);
+          }
+          if (clipY) {
+            top = Math.max(top, r.top);
+            bottom = Math.min(bottom, r.bottom);
+          }
+        }
+      } catch (_) {}
+      curr = curr.parentElement || curr.getRootNode?.()?.host || null;
+      depth++;
+    }
+  }
+
+  left = Math.max(0, left);
+  right = Math.min(window.innerWidth, right);
+  top = Math.max(0, top);
+  bottom = Math.min(window.innerHeight, bottom);
+  return { left, right, top, bottom };
+}
+
+function measureInputCaretRect(el, caret) {
+  const elRect = el.getBoundingClientRect();
+  const text = extractText(el);
+  const before = Number.isInteger(caret) ? text.slice(0, caret) : text;
+
+  if (typeof window.getComputedStyle !== 'function' || !predictionMirror) {
+    const lastLine = before.slice(Math.max(before.lastIndexOf('\n'), before.lastIndexOf('\r')) + 1);
+    const estimatedWidth = Math.min(Math.max(0, elRect.width - 16), lastLine.length * 7.2);
+    return {
+      left: Math.min(elRect.right - 16, elRect.left + estimatedWidth + 8),
+      top: elRect.top + Math.max(4, (elRect.height - 20) / 2),
+      height: 20,
+      needsLeadingSpace: false,
+      styleEl: el,
+      cs: null,
+    };
+  }
+
+  const cs = window.getComputedStyle(el);
+  const borderLeft = parseCssPx(cs.borderLeftWidth);
+  const borderRight = parseCssPx(cs.borderRightWidth);
+  const borderTop = parseCssPx(cs.borderTopWidth);
+  const borderBottom = parseCssPx(cs.borderBottomWidth);
+  const padLeft = parseCssPx(cs.paddingLeft);
+  const padRight = parseCssPx(cs.paddingRight);
+  const padTop = parseCssPx(cs.paddingTop);
+  const padBottom = parseCssPx(cs.paddingBottom);
+  const isTextarea = el.tagName === 'TEXTAREA';
+
+  const clientW = el.clientWidth > 0 ? el.clientWidth : Math.max(0, elRect.width - borderLeft - borderRight);
+  const innerWidth = Math.max(1, clientW - padLeft - padRight);
+
+  const ms = predictionMirror.style;
+  ms.width = `${innerWidth}px`;
+  ms.fontFamily = cs.fontFamily;
+  ms.fontSize = cs.fontSize;
+  ms.fontWeight = cs.fontWeight;
+  ms.fontStyle = cs.fontStyle;
+  ms.fontVariant = cs.fontVariant;
+  ms.letterSpacing = cs.letterSpacing;
+  ms.wordSpacing = cs.wordSpacing;
+  ms.textTransform = cs.textTransform;
+  ms.textIndent = cs.textIndent;
+  ms.lineHeight = cs.lineHeight;
+  ms.tabSize = cs.tabSize || '4';
+  ms.direction = cs.direction || 'ltr';
+  ms.textAlign = cs.textAlign || 'start';
+  ms.whiteSpace = isTextarea ? 'pre-wrap' : 'pre';
+  ms.overflowWrap = isTextarea ? 'break-word' : 'normal';
+  ms.wordBreak = isTextarea ? (cs.wordBreak || 'normal') : 'normal';
+  ms.overflow = isTextarea ? 'hidden' : 'visible';
+
+  predictionMirror.textContent = '';
+  predictionMirror.appendChild(document.createTextNode(before));
+  const marker = document.createElement('span');
+  marker.style.cssText = 'display:inline;padding:0;margin:0;border:0;';
+  marker.textContent = '\u200B';
+  predictionMirror.appendChild(marker);
+
+  const mirrorRect = predictionMirror.getBoundingClientRect();
+  const markerRect = marker.getBoundingClientRect();
+  predictionMirror.textContent = '';
+
+  const fontSizePx = parseCssPx(cs.fontSize) || 14;
+  const parsedLineHeight = parseCssPx(cs.lineHeight);
+  const lineHeight = markerRect.height > 1 ? markerRect.height : (parsedLineHeight || Math.round(fontSizePx * 1.25));
+  const offsetX = markerRect.left - mirrorRect.left;
+  const offsetY = markerRect.top - mirrorRect.top;
+
+  const left = elRect.left + borderLeft + padLeft + offsetX - (el.scrollLeft || 0);
+  let top;
+  if (isTextarea) {
+    top = elRect.top + borderTop + padTop + offsetY - (el.scrollTop || 0);
+  } else {
+    const contentTop = elRect.top + borderTop + padTop;
+    const contentHeight = Math.max(lineHeight, elRect.height - borderTop - borderBottom - padTop - padBottom);
+    top = contentTop + (contentHeight - lineHeight) / 2;
+  }
+
+  return { left, top, height: lineHeight, needsLeadingSpace: false, styleEl: el, cs };
+}
+
+function measureContentEditableCaretRect(el, caret) {
+  const sel = getSelectionFor(el);
+  if (!sel || sel.rangeCount === 0) return null;
+
+  const range = sel.getRangeAt(0);
+  let textNode = null;
+  let localOffset = 0;
+
+  if (range.startContainer?.nodeType === Node.TEXT_NODE && range.startOffset > 0) {
+    textNode = range.startContainer;
+    localOffset = range.startOffset;
+  } else if (Number.isInteger(caret) && caret > 0) {
+    const { segments } = getContentEditableData(el);
+    const seg = segments.find((s) => caret > s.start && caret <= s.end);
+    if (seg) {
+      textNode = seg.node;
+      localOffset = caret - seg.start;
+    }
+  }
+
+  const styleEl =
+    textNode?.parentElement ||
+    (range.startContainer?.nodeType === Node.ELEMENT_NODE ? range.startContainer : el) ||
+    el;
+  const cs = typeof window.getComputedStyle === 'function' ? window.getComputedStyle(styleEl) : null;
+
+  if (textNode && localOffset > 0) {
+    try {
+      const charRange = document.createRange();
+      charRange.setStart(textNode, localOffset - 1);
+      charRange.setEnd(textNode, localOffset);
+      const charRect = charRange.getBoundingClientRect();
+      if (charRect && charRect.width > 0.5 && charRect.height > 1) {
+        return {
+          left: charRect.right,
+          top: charRect.top,
+          height: charRect.height,
+          needsLeadingSpace: false,
+          styleEl,
+          cs,
+        };
+      }
+
+      if (localOffset >= 2) {
+        const prevRange = document.createRange();
+        prevRange.setStart(textNode, localOffset - 2);
+        prevRange.setEnd(textNode, localOffset - 1);
+        const prevRect = prevRange.getBoundingClientRect();
+        if (prevRect && prevRect.height > 1) {
+          const collapsedRect = range.getBoundingClientRect();
+          if (collapsedRect && collapsedRect.height > 1 && collapsedRect.left > prevRect.right + 0.5) {
+            return {
+              left: collapsedRect.left,
+              top: collapsedRect.top,
+              height: collapsedRect.height,
+              needsLeadingSpace: false,
+              styleEl,
+              cs,
+            };
+          }
+          return {
+            left: prevRect.right,
+            top: prevRect.top,
+            height: prevRect.height,
+            needsLeadingSpace: true,
+            styleEl,
+            cs,
+          };
+        }
+      }
+    } catch (_) {}
+  }
+
+  try {
+    const collapsedRect = range.getBoundingClientRect();
+    if (collapsedRect && (collapsedRect.width > 0 || collapsedRect.height > 0)) {
+      return {
+        left: collapsedRect.right || collapsedRect.left,
+        top: collapsedRect.top,
+        height: collapsedRect.height || 18,
+        needsLeadingSpace: false,
+        styleEl,
+        cs,
+      };
+    }
+  } catch (_) {}
+
+  const elRect = el.getBoundingClientRect();
+  return {
+    left: elRect.left + parseCssPx(cs?.paddingLeft),
+    top: elRect.top + parseCssPx(cs?.paddingTop),
+    height: parseCssPx(cs?.lineHeight) || parseCssPx(cs?.fontSize) || 18,
+    needsLeadingSpace: false,
+    styleEl,
+    cs,
+  };
+}
+
+function positionPrediction(el, word) {
+  if (!predictionEl || !el || !word) return false;
+
+  const caret = getCaretOffset(el);
+  const measured =
+    el.tagName === 'TEXTAREA' || el.tagName === 'INPUT'
+      ? measureInputCaretRect(el, caret)
+      : measureContentEditableCaretRect(el, caret);
+
+  if (!measured) {
+    predictionEl.classList.remove('visible');
+    return false;
+  }
+
+  const elCs = typeof window.getComputedStyle === 'function' ? window.getComputedStyle(el) : null;
+  const clip = getVisibleClipRect(el, elCs);
+  const midY = measured.top + measured.height / 2;
+  const availableWidth = clip.right - measured.left;
+
+  if (
+    typeof window.getComputedStyle === 'function' &&
+    (midY < clip.top - 2 || midY > clip.bottom + 2 || measured.left < clip.left - 4 || availableWidth < 12)
+  ) {
+    predictionEl.classList.remove('visible');
+    return false;
+  }
+
+  const ps = predictionEl.style;
+  if (measured.cs) {
+    ps.fontFamily = measured.cs.fontFamily;
+    ps.fontSize = measured.cs.fontSize;
+    ps.fontWeight = measured.cs.fontWeight;
+    ps.fontStyle = measured.cs.fontStyle;
+    ps.fontVariant = measured.cs.fontVariant;
+    ps.letterSpacing = measured.cs.letterSpacing;
+    ps.wordSpacing = measured.cs.wordSpacing;
+    ps.textTransform = measured.cs.textTransform;
+    ps.color = getGhostColor(measured.styleEl);
+  }
+
+  predictionEl.textContent = measured.needsLeadingSpace ? ` ${word}` : word;
+  ps.top = `${Math.round(measured.top)}px`;
+  ps.left = `${Math.round(measured.left)}px`;
+  ps.height = `${Math.round(measured.height)}px`;
+  ps.lineHeight = `${Math.round(measured.height)}px`;
+  if (typeof window.getComputedStyle === 'function') {
+    ps.maxWidth = `${Math.max(0, Math.floor(availableWidth))}px`;
+  }
+  predictionEl.classList.add('visible');
+  ps.visibility = 'visible';
+  return true;
+}
+
+function privateField(el) {
+  const attrs = ['autocomplete', 'name', 'id', 'placeholder', 'aria-label', 'type']
+    .map(key => el.getAttribute?.(key)).join(' ');
+  return /password|senha|passcode|secret|token|otp|one-time|credit|cc-|cvv|pin\b|cpf|c[oó]digo|code|api.?key|email|url/i.test(attrs)
+    || el.closest?.('pre, code, .monaco-editor, .CodeMirror, .cm-editor')
+    || el.disabled || el.readOnly || (el.tagName === 'INPUT' && !ALLOWED_INPUT_TYPES.has(el.type || 'text'));
+}
+
+function unsafeLine(line) {
+  return /[\/@_=<>{}$\x60]|\w\.\w|\b(?:senha|token|secret|password|bearer|chave|otp|pin|c[oó]digo|code|const|let|var|function|return|import|export|class|async|await|select|from|where)\b/i.test(line);
+}
+
+function learnCompletedWord(el, text, caret, event) {
+  if (!event.isTrusted || event.inputType !== 'insertText' || !/^\s$/u.test(event.data) ||
+      !settings.nextWordPrediction || settings.learning === false || privateField(el) ||
+      !chrome.runtime?.id || !isElementFocused(el)) return;
+  const line = text.slice(text.lastIndexOf('\n', caret - 1) + 1, caret - 1);
+  if (unsafeLine(line) || isLikelyEnglish(line) || /[0-9]/.test(line) ||
+      isProtectedSpan(text, { start: caret - 2, end: caret - 1 })) return;
+  const match = line.match(/(?:^|\s)(?:(\p{L}{2,32})[ \u00a0]+)?(\p{L}{2,32})$/u);
+  if (!match || /\p{Ll}\p{Lu}/u.test(match[0])) return;
+  const word = match[2].toLowerCase();
+  const previous = match[1]?.toLowerCase();
+  if (ignoredWords.has(word) || sessionIgnored.has(word)) return;
+  chrome.runtime.sendMessage({
+    type: 'LEARN_WORD', word, previous: sessionIgnored.has(previous) ? undefined : previous,
+  }, () => void chrome.runtime.lastError);
+}
+
+function isSafePredictionContext(el) {
+  if (!el || privateField(el) || !isExtensionEnabledHere() || settings.nextWordPrediction !== true || isComposing || !isElementFocused(el)) {
+    return null;
+  }
+
+  const text = extractText(el);
+  const caret = getCaretOffset(el);
+  if (!Number.isInteger(caret) || caret < 2 || caret > text.length) return null;
+
+  // Permite texto em linhas abaixo (ex.: assinatura no Gmail), mas exige fim da linha atual
+  const afterCaret = text.slice(caret);
+  const nextNewline = afterCaret.search(/[\r\n]/);
+  const restOfLine = nextNewline === -1 ? afterCaret : afterCaret.slice(0, nextNewline);
+  if (/[^\u200B-\u200D\uFEFF]/.test(restOfLine)) return null;
+
+  const before = text.slice(0, caret);
+  if (!/(?:[ \u00a0]|(?:^|\s)\p{L}[\p{L}-]+)$/u.test(before)) return null;
+  const lineStart = Math.max(before.lastIndexOf('\n'), before.lastIndexOf('\r'));
+  const line = before.slice(lineStart + 1);
+  const trimmedLine = line.replace(/[\s\u00A0\u200B-\u200D\uFEFF]+$/, '');
+  if (!trimmedLine || /[.!?;:…]$/.test(trimmedLine)) return null;
+
+  const clauseStart = Math.max(
+    trimmedLine.lastIndexOf('.'),
+    trimmedLine.lastIndexOf('!'),
+    trimmedLine.lastIndexOf('?'),
+    trimmedLine.lastIndexOf(';'),
+    trimmedLine.lastIndexOf(':')
+  );
+  const clause = clauseStart >= 0 ? trimmedLine.slice(clauseStart + 1) : trimmedLine;
+  const words = clause.match(/[\p{L}]+(?:[-’'][\p{L}]+)*|[\p{N}]+/gu) || [];
+  if (unsafeLine(line) || words.length < 1 || words.length > 500) return null;
+  if (isLikelyEnglish(clause)) return null;
+
+  return before;
+}
+
+function predictionSnapshot(el, context) {
+  const selection = el.isContentEditable ? getSelectionFor(el) : null;
+  return { el, context, text: extractText(el), node: selection?.anchorNode, offset: selection?.anchorOffset };
+}
+
+function stillCurrent(snapshot) {
+  const { el, context, text, node, offset } = snapshot;
+  const selection = el.isContentEditable ? getSelectionFor(el) : null;
+  return isSafePredictionContext(el) === context && extractText(el) === text &&
+    selection?.anchorNode === node && selection?.anchorOffset === offset;
+}
+
+function renderPrediction(el, word) {
+  if (!word || !isSafePredictionContext(el)) {
+    clearPrediction();
+    return;
+  }
+
+  ensureUI();
+  const context = isSafePredictionContext(el);
+  const prefix = context.match(/[\p{L}-]+$/u)?.[0] || '';
+  if (!/^\p{L}+(?:-\p{L}+)*$/u.test(word) || !word.toLowerCase().startsWith(prefix.toLowerCase()) ||
+      word.length <= prefix.length || ignoredWords.has(word.toLowerCase())) return clearPrediction();
+  if (prefix) word = matchCasing(prefix, word).slice(prefix.length);
+  predictionSuggestion = { ...predictionSnapshot(el, context), prefix, word };
+  if (!positionPrediction(el, word)) {
+    predictionSuggestion = null;
+  }
+}
+
+function acceptPrediction() {
+  if (!predictionSuggestion) return false;
+  const { el, word } = predictionSuggestion;
+  if (!stillCurrent(predictionSuggestion)) {
+    clearPrediction();
+    return false;
+  }
+
+  const caret = getCaretOffset(el);
+  if (!Number.isInteger(caret)) {
+    clearPrediction();
+    return false;
+  }
+
+  const { context, prefix } = predictionSuggestion;
+  const start = caret - prefix.length;
+  const sentenceStart = /(?:^|[.!?\n])[\s\u200B-\u200D\uFEFF]*$/u.test(context.slice(0, start));
+  const full = prefix + word;
+  const replacement = settings.autoPunctuation && sentenceStart ? capitalizeInitial(full) : full;
+  // Uma edição nativa mantém a aceitação e a inicial na mesma operação de desfazer.
+  let capitalize = replacement !== full && prefix.length > 0;
+  if (capitalize && el.isContentEditable) {
+    const { segments } = getContentEditableData(el);
+    if (!segments.some(seg => seg.start <= start && seg.end >= caret)) {
+      // Não apague os elementos de formatação que dividem o prefixo.
+      if (!applySingleSpan(el, { start, end: start + 1 }, replacement[0])) return false;
+      capitalize = false;
+    }
+  }
+  const span = { start: capitalize ? start : caret, end: caret };
+  const inserted = capitalize || !prefix ? replacement : word;
+  if (!applySingleSpan(el, span, inserted)) {
+    clearPrediction();
+    return false;
+  }
+  setCaretOffset(el, start + replacement.length);
+  hideUI(true);
+  scheduleCheck(el);
+  return true;
+}
+
+function schedulePrediction(el) {
+  clearPrediction();
+  if (!chrome.runtime?.id) return;
+
+  const context = isSafePredictionContext(el);
+  if (!context) {
+    return;
+  }
+
+  const seq = predictionRequestSeq;
+  pendingPrediction = predictionSnapshot(el, context);
+  const snippet = context.split(/[\r\n]/).pop().slice(-Math.max(240, context.match(/[\p{L}-]+$/u)?.[0].length || 0));
+  predictionTimer = setTimeout(() => {
+    if (seq !== predictionRequestSeq) return;
+    if (!stillCurrent(pendingPrediction)) return clearPrediction();
+    chrome.runtime.sendMessage(
+      { type: 'PREDICT_NEXT', text: snippet },
+      (response) => {
+        if (seq !== predictionRequestSeq) return;
+        const snapshot = pendingPrediction;
+        pendingPrediction = null;
+        if (chrome.runtime.lastError || !response?.ok || !stillCurrent(snapshot)) return;
+        renderPrediction(el, response.word);
+      }
+    );
+  }, PREDICT_DEBOUNCE_MS);
+}
+
 function scheduleCheck(el) {
   clearTimeout(debounceTimer);
   if (!isExtensionEnabledHere()) {
-    hideUI();
+    hideUI(true);
     return;
   }
 
@@ -1510,7 +2048,11 @@ function scheduleCheck(el) {
     chrome.runtime.sendMessage({ type: 'ANALYZE_TEXT', text }, (response) => {
       if (chrome.runtime.lastError || !response?.ok) return;
       if (!isExtensionEnabledHere() || !isElementFocused(el) || extractText(el) !== text) return;
-      renderLints(el, response.lints, response.ms);
+      const caret = getCaretOffset(el);
+      const typing = settings.nextWordPrediction && caret && /\p{L}$/u.test(text.slice(0, caret));
+      const visible = typing ? response.lints.filter(lint =>
+        lint.span.start >= caret || lint.span.end < caret) : response.lints;
+      renderLints(el, visible, response.ms);
     });
   }, DEBOUNCE_MS);
 }
@@ -1519,13 +2061,14 @@ function scheduleReposition() {
   if (repositionRaf !== null) return;
   const panelOpen = uiPanel?.classList.contains('visible');
   const pillOpen = uiPill?.classList.contains('visible');
-  if (!panelOpen && !pillOpen) return;
+  const predOpen = Boolean(predictionSuggestion);
+  if (!panelOpen && !pillOpen && !predOpen) return;
 
   const raf = typeof requestAnimationFrame === 'function' ? requestAnimationFrame : (fn) => setTimeout(fn, 16);
   repositionRaf = raf(() => {
     repositionRaf = null;
     if (!activeEl || !isElementFocused(activeEl)) {
-      hideUI();
+      hideUI(true);
       return;
     }
     const rect = activeEl.getBoundingClientRect();
@@ -1541,47 +2084,97 @@ function scheduleReposition() {
     }
     if (uiPanel?.classList.contains('visible')) positionTarget(activeEl, uiPanel);
     if (uiPill?.classList.contains('visible')) positionTarget(activeEl, uiPill);
+    if (predictionSuggestion && predictionSuggestion.el === activeEl) {
+      if (!stillCurrent(predictionSuggestion)) {
+        clearPrediction();
+      } else {
+        positionPrediction(activeEl, predictionSuggestion.word);
+      }
+    }
   });
+}
+
+function syncPredictionWithSelection() {
+  const snapshot = predictionSuggestion || pendingPrediction;
+  if (!snapshot || isAutoApplying) return;
+  if (!stillCurrent(snapshot)) {
+    clearPrediction();
+  }
 }
 
 window.addEventListener('scroll', scheduleReposition, { capture: true, passive: true });
 window.addEventListener('resize', scheduleReposition, { passive: true });
+document.addEventListener('selectionchange', syncPredictionWithSelection, true);
+document.addEventListener('mouseup', syncPredictionWithSelection, true);
+document.addEventListener('keyup', (event) => {
+  if (
+    predictionSuggestion &&
+    ['ArrowLeft', 'ArrowUp', 'ArrowDown', 'Home', 'End', 'PageUp', 'PageDown'].includes(event.key)
+  ) {
+    syncPredictionWithSelection();
+  }
+}, true);
 
-document.addEventListener('compositionstart', () => { isComposing = true; }, true);
+document.addEventListener('beforeinput', event => {
+  const el = resolveEditableTarget(event);
+  aiEdit = event.isTrusted && !isAutoApplying && canReviewField(el) && !event.isComposing &&
+    settings.ai?.enabled && settings.ai.autoAfterPause && pauseConfigured(settings.ai)
+    ? { el, text: extractText(el) } : null;
+}, true);
+
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) hideUI(true);
+});
+window.addEventListener('blur', () => hideUI(true));
+
+document.addEventListener('compositionstart', () => {
+  hideUI(true);
+  isComposing = true;
+  clearPrediction();
+}, true);
 document.addEventListener('compositionend', () => { isComposing = false; }, true);
 
 document.addEventListener(
   'keydown',
   (event) => {
     if (!isExtensionEnabledHere() || !activeEl) return;
-    if (
-      (event.ctrlKey || event.metaKey) &&
-      !event.shiftKey &&
-      !event.altKey &&
-      event.key?.toLowerCase() === 'z' &&
-      lastAiAutoFix &&
-      lastAiAutoFix.el === activeEl &&
-      extractText(activeEl) === lastAiAutoFix.applied
-    ) {
+    if (event.isComposing || isComposing) return clearPrediction();
+    if (event.isTrusted && !event.repeat && event.altKey && !event.ctrlKey && !event.metaKey &&
+        !event.shiftKey && event.key?.toLowerCase() === 'i' && settings.ai?.enabled) {
       event.preventDefault();
-      restoreAiAutoFix(activeEl);
+      requestAiReview(activeEl, 'shortcut');
       return;
     }
-    if (event.altKey && event.key.toLowerCase() === 'i' && settings.ai?.enabled) {
-      event.preventDefault();
-      requestAiReview(activeEl, { forceExpand: true });
-      return;
+    if (
+      (event.key === 'Tab' || event.key === 'ArrowRight') &&
+      !event.ctrlKey &&
+      !event.metaKey &&
+      !event.altKey &&
+      !event.shiftKey &&
+      predictionSuggestion
+    ) {
+      if (acceptPrediction()) {
+        event.preventDefault();
+        event.stopPropagation?.();
+        return;
+      }
     }
 
     const panelOpen = uiPanel?.classList.contains('visible');
     const pillOpen = uiPill?.classList.contains('visible');
-    if (!panelOpen && !pillOpen) return;
+    const hasPrediction = Boolean(pendingPrediction || predictionSuggestion || predictionEl?.classList.contains('visible'));
 
-    if (event.key === 'Escape') {
+    if (event.key === 'Escape' && (panelOpen || pillOpen || hasPrediction)) {
       event.preventDefault();
-      hideUI(true);
+      if (panelOpen || pillOpen) {
+        hideUI(true);
+      } else {
+        clearPrediction();
+      }
       return;
     }
+
+    if (!panelOpen && !pillOpen) return;
 
     if (currentLints.length === 0) return;
 
@@ -1607,7 +2200,7 @@ document.addEventListener(
     if (target) {
       if (activeEl !== target) {
         lastAutoFix = null;
-        lastAiAutoFix = null;
+        lastAiText = '';
         isMinimized = true;
         hideUI(true);
       }
@@ -1622,9 +2215,12 @@ document.addEventListener(
 
 document.addEventListener(
   'focusout',
-  () => {
+  event => {
+    clearPrediction();
+    if (aiSuggestion && event.relatedTarget === uiHost && uiHost) return;
+    cancelReview();
     setTimeout(() => {
-      if (!activeEl || !isElementFocused(activeEl)) hideUI(true);
+      if (!activeEl || (!isElementFocused(activeEl) && document.activeElement !== uiHost)) hideUI(true);
     }, 120);
   },
   true
@@ -1634,6 +2230,7 @@ document.addEventListener(
   'input',
   (event) => {
     if (!isExtensionEnabledHere()) return;
+    clearPrediction();
     if (isAutoApplying || isComposing || event.isComposing) return;
 
     const target = resolveEditableTarget(event);
@@ -1642,19 +2239,6 @@ document.addEventListener(
     activeEl = target;
 
     if (event.inputType === 'historyUndo') {
-      if (lastAiAutoFix && lastAiAutoFix.el === target) {
-        const snapshot = lastAiAutoFix;
-        const curText = extractText(target);
-        if (curText === snapshot.applied) {
-          restoreAiAutoFix(target);
-          return;
-        }
-        lastAiAutoFix = null;
-        clearTimeout(aiTimer);
-        if (curText === snapshot.original) {
-          lastAiText = snapshot.original.trim();
-        }
-      }
       if (lastAutoFix && lastAutoFix.el === target && Date.now() - lastAutoFix.time < 8000) {
         for (const w of lastAutoFix.words) sessionIgnored.add(w);
         if (chrome.runtime?.id && lastAutoFix.fixes?.length) {
@@ -1669,23 +2253,36 @@ document.addEventListener(
       return;
     }
 
-    lastAiAutoFix = null;
-    aiSuggestion = null;
-    aiError = '';
-    scheduleAiCheck(target);
+    const edit = aiEdit;
+    const hadReview = aiSuggestion || aiLoading || aiError;
+    cancelReview();
+    if (hadReview) renderLints(target, currentLints, lastMs);
+    schedulePrediction(target);
+    if (event.isTrusted && edit?.el === target && edit.text !== extractText(target) &&
+        event.inputType !== 'historyRedo') scheduleAiCheck(target);
 
     const isInsertion = !event.inputType || event.inputType.startsWith('insert');
     if (isInsertion) {
       const text = extractText(target);
       const caret = getCaretOffset(target);
       if (caret !== null && caret > 0 && WORD_DELIMITERS.test(text[caret - 1])) {
-        if (tryDoubleSpacePeriod(target, text, caret)) return;
-        if (tryExpandShortcutOrSlang(target, text, caret)) return;
+        if (tryDoubleSpacePeriod(target, text, caret)) {
+          syncLocalEdit(target, text);
+          return;
+        }
+        if (tryExpandShortcutOrSlang(target, text, caret)) {
+          syncLocalEdit(target, text);
+          return;
+        }
+        learnCompletedWord(target, text, caret, event);
         if (settings.autoCorrect) {
           runAutoCorrect(target, text, caret);
           return;
         }
-        if (applyAutoPunctuation(target, text, caret)) return;
+        if (applyAutoPunctuation(target, text, caret)) {
+          syncLocalEdit(target, text);
+          return;
+        }
       }
     }
 

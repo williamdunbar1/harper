@@ -25,6 +25,104 @@ bitflags! {
     }
 }
 
+impl WordMeta {
+    /// Quantiza `WordMeta` em 16 classes equivalentes (`0..=15`) para maximizar o
+    /// compartilhamento de sufixos na FST preservando 100% das distinções usadas em runtime.
+    pub fn to_fst_code(self) -> u64 {
+        if self.is_empty() {
+            return 0;
+        }
+        let has_n = self.contains(WordMeta::SUBSTANTIVO);
+        let has_a = self.contains(WordMeta::ADJETIVO);
+        let has_v = self.contains(WordMeta::VERBO);
+        let has_adv = self.contains(WordMeta::ADVERBIO);
+        let has_prep = self.contains(WordMeta::PREPOSICAO);
+        let has_m = self.contains(WordMeta::MASCULINO);
+        let has_f = self.contains(WordMeta::FEMININO);
+        let has_sg = self.contains(WordMeta::SINGULAR);
+        let has_pl = self.contains(WordMeta::PLURAL);
+        let has_inf = self.contains(WordMeta::INFINITIVO);
+
+        if has_v && has_inf {
+            return if has_f { 3 } else { 2 };
+        }
+        if has_n && !has_v && !has_adv && !has_prep {
+            return match (has_m, has_f, has_sg, has_pl) {
+                (true, false, true, false) => 4,
+                (true, false, false, true) => 5,
+                (false, true, true, false) => 6,
+                (false, true, false, true) => 7,
+                (true, false, _, _) => 8,
+                (false, true, _, _) => 9,
+                (_, _, true, false) => 10,
+                (_, _, false, true) => 11,
+                _ => 12,
+            };
+        }
+        if has_a && has_f && !has_n {
+            return 13;
+        }
+        if has_n {
+            if has_pl && !has_sg {
+                return 14;
+            }
+            if has_sg && !has_pl {
+                return 15;
+            }
+        }
+        1
+    }
+
+    /// Decodifica valores quantizados (`0..=15`) ou bitflags legados (`> 15`) da FST.
+    pub fn from_fst_value(val: u64) -> Self {
+        match val {
+            0 => WordMeta::empty(),
+            1 => WordMeta::ADVERBIO,
+            2 => WordMeta::VERBO | WordMeta::INFINITIVO,
+            3 => WordMeta::VERBO | WordMeta::INFINITIVO | WordMeta::FEMININO,
+            4 => WordMeta::SUBSTANTIVO | WordMeta::MASCULINO | WordMeta::SINGULAR,
+            5 => WordMeta::SUBSTANTIVO | WordMeta::MASCULINO | WordMeta::PLURAL,
+            6 => WordMeta::SUBSTANTIVO | WordMeta::FEMININO | WordMeta::SINGULAR,
+            7 => WordMeta::SUBSTANTIVO | WordMeta::FEMININO | WordMeta::PLURAL,
+            8 => {
+                WordMeta::SUBSTANTIVO
+                    | WordMeta::MASCULINO
+                    | WordMeta::SINGULAR
+                    | WordMeta::PLURAL
+            }
+            9 => {
+                WordMeta::SUBSTANTIVO
+                    | WordMeta::FEMININO
+                    | WordMeta::SINGULAR
+                    | WordMeta::PLURAL
+            }
+            10 => {
+                WordMeta::SUBSTANTIVO
+                    | WordMeta::MASCULINO
+                    | WordMeta::FEMININO
+                    | WordMeta::SINGULAR
+            }
+            11 => {
+                WordMeta::SUBSTANTIVO
+                    | WordMeta::MASCULINO
+                    | WordMeta::FEMININO
+                    | WordMeta::PLURAL
+            }
+            12 => {
+                WordMeta::SUBSTANTIVO
+                    | WordMeta::MASCULINO
+                    | WordMeta::FEMININO
+                    | WordMeta::SINGULAR
+                    | WordMeta::PLURAL
+            }
+            13 => WordMeta::ADJETIVO | WordMeta::FEMININO,
+            14 => WordMeta::SUBSTANTIVO | WordMeta::VERBO | WordMeta::PLURAL,
+            15 => WordMeta::SUBSTANTIVO | WordMeta::VERBO | WordMeta::SINGULAR,
+            legacy => WordMeta::from_bits_truncate(legacy),
+        }
+    }
+}
+
 /// Converte etiquetas do formato MorphoBr (ex.: "carro+N+M+SG" ou "fazer+V+INF") em bitflags.
 pub fn parse_morphobr_tags(analysis: &str) -> WordMeta {
     let mut meta = WordMeta::empty();
@@ -211,5 +309,33 @@ mod tests {
             parse_eagles_tag("SPS00+DA0FS0"),
             WordMeta::PREPOSICAO | WordMeta::ARTIGO | WordMeta::FEMININO | WordMeta::SINGULAR
         );
+    }
+
+    #[test]
+    fn quantizes_and_decodes_all_runtime_equivalence_classes() {
+        assert_eq!(WordMeta::empty().to_fst_code(), 0);
+        assert_eq!(WordMeta::from_fst_value(0), WordMeta::empty());
+
+        let inf = WordMeta::VERBO | WordMeta::INFINITIVO | WordMeta::PESSOA_1;
+        let inf_dec = WordMeta::from_fst_value(inf.to_fst_code());
+        assert!(inf_dec.contains(WordMeta::VERBO | WordMeta::INFINITIVO));
+        assert!(!inf_dec.contains(WordMeta::FEMININO));
+
+        let masc_sg = WordMeta::SUBSTANTIVO | WordMeta::MASCULINO | WordMeta::SINGULAR;
+        assert_eq!(WordMeta::from_fst_value(masc_sg.to_fst_code()), masc_sg);
+
+        let fem_pl = WordMeta::SUBSTANTIVO | WordMeta::FEMININO | WordMeta::PLURAL;
+        assert_eq!(WordMeta::from_fst_value(fem_pl.to_fst_code()), fem_pl);
+
+        let masc_inv = WordMeta::SUBSTANTIVO | WordMeta::MASCULINO | WordMeta::SINGULAR | WordMeta::PLURAL;
+        assert_eq!(WordMeta::from_fst_value(masc_inv.to_fst_code()), masc_inv);
+
+        let fem_adj = WordMeta::ADJETIVO | WordMeta::FEMININO | WordMeta::SINGULAR;
+        let fem_adj_dec = WordMeta::from_fst_value(fem_adj.to_fst_code());
+        assert!(fem_adj_dec.contains(WordMeta::ADJETIVO | WordMeta::FEMININO));
+        assert!(!fem_adj_dec.contains(WordMeta::SUBSTANTIVO));
+
+        // Retrocompatibilidade com bitflags legados > 15 usados em testes
+        assert_eq!(WordMeta::from_fst_value(masc_sg.bits()), masc_sg);
     }
 }

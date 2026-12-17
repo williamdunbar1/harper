@@ -71,7 +71,7 @@ pub fn tokenize(text: &str, dict: &Map<Vec<u8>>) -> Vec<Token> {
             let lower = word.to_lowercase();
             let meta = dict
                 .get(lower.as_bytes())
-                .map(WordMeta::from_bits_truncate)
+                .map(WordMeta::from_fst_value)
                 .unwrap_or_else(WordMeta::empty);
 
             tokens.push(Token {
