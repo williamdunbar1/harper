@@ -413,7 +413,7 @@ fn pick_valid_dict_form(candidates: Vec<String>, required_flag: WordMeta, dict: 
     if let Some(d) = dict {
         for cand in &candidates {
             if let Some(raw) = d.get(cand.as_bytes()) {
-                let meta = WordMeta::from_bits_truncate(raw);
+                let meta = WordMeta::from_fst_value(raw);
                 if meta.contains(required_flag) {
                     return Some(cand.clone());
                 }

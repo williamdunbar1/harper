@@ -1,6 +1,6 @@
 # Política de Privacidade — Harper PT-BR
 
-**Última atualização:** 04 de dezembro de 2026
+**Última atualização:** 16 de dezembro de 2026
 
 O **Harper PT-BR** é uma extensão de código aberto para Google Chrome voltada à correção ortográfica, pontuação e revisão textual em Português do Brasil. Esta política descreve como a extensão trata informações durante o uso.
 
@@ -8,14 +8,14 @@ O **Harper PT-BR** é uma extensão de código aberto para Google Chrome voltada
 
 ## 1. Visão geral
 
-- O desenvolvedor **não mantém servidor próprio**, **não coleta telemetria**, **não exibe anúncios** e **não realiza rastreamento** de navegação ou de texto digitado.
-- Todo o processamento principal de ortografia, pontuação e análise gramatical ocorre **100% localmente** no navegador do usuário.
+A correção ortográfica, a análise gramatical e a previsão funcionam no navegador. A segunda camada de revisão pode enviar conteúdo a um serviço externo conforme o modo escolhido na seção 4.
 
 ---
 
 ## 2. Processamento local (1ª Camada — Rust + WebAssembly)
 
-- A 1ª camada utiliza um motor em Rust compilado para WebAssembly (`ext/pkg/harper_ptbr_bg.wasm`) e um dicionário léxico empacotado localmente (`ext/data/pt_br.fst`).
+- A 1ª camada utiliza um motor em Rust compilado para WebAssembly (`ext/pkg/harper_ptbr_bg.wasm`) e um dicionário léxico empacotado localmente (`ext/data/pt_br.fst.gz`).
+- O autocompletar usa o dicionário, as [frequências locais](ext/data/CREDITOS.md), o contexto e o cache pessoal. Ele funciona offline. A revisão por IA tem controles separados.
 - Nenhuma palavra ou texto analisado pela 1ª camada é enviado pela rede.
 - A análise ocorre apenas quando o usuário interage com campos editáveis compatíveis:
   - `<textarea>`
@@ -27,11 +27,13 @@ O **Harper PT-BR** é uma extensão de código aberto para Google Chrome voltada
 
 ## 3. Armazenamento local (`chrome.storage.local`)
 
-A extensão armazena dados exclusivamente no armazenamento local do navegador (`chrome.storage.local`), sob três chaves:
+Estes dados ficam no perfil local do Chrome até serem alterados ou removidos, inclusive pela desinstalação da extensão.
 
 - **`harperSettings`**: preferências de funcionamento (modo por sites, lista de sites ativos/pausados, atalhos personalizados, gírias e configurações da 2ª camada opcional de IA, incluindo a `apiKey` quando informada pelo usuário).
 - **`ignoredWords`**: lista de palavras marcadas pelo usuário para não serem sinalizadas.
-- **`harperUserCache`**: estatísticas locais de frequência de palavras e correções aplicadas, usadas apenas para melhorar a ordenação de sugestões no próprio dispositivo.
+- **`harperUserCache`**: estatísticas locais de frequência de palavras, pares consecutivos e correções aplicadas, usadas apenas para melhorar a ordenação de sugestões no próprio dispositivo. Com a previsão ativa, o Harper conta palavras concluídas do dicionário local e até 2.500 pares, sem salvar frases, sites ou horários nesse cache. A limpeza do cache também apaga os pares.
+
+- **harperAnonymousClientId** guarda um identificador aleatório persistente gerado no primeiro uso ou teste da IA padrão configurada. Ele permite relacionar tentativas da mesma instalação. Limpar o cache de palavras ou restaurar as preferências não o apaga.
 
 ### Backup e exclusão
 - Ao exportar um backup em `.json` na tela de configurações, a extensão **remove automaticamente** a chave `harperSettings.ai.apiKey` antes de gerar o arquivo.
@@ -41,18 +43,19 @@ A extensão armazena dados exclusivamente no armazenamento local do navegador (`
 
 ## 4. Revisão contextual por IA (2ª Camada opcional)
 
-- A revisão por IA é **desativada por padrão** (`ai.enabled = false`).
-- Ela só envia texto pela rede quando o usuário ativa o recurso nas configurações, informa um provedor/endpoint e aciona a revisão manualmente (atalho `Alt + I`) ou habilita explicitamente o modo automático após pausa na digitação (`autoAfterPause`).
-- Quando acionada:
-  - O envio é limitado a **4.000 caracteres** por requisição.
-  - A requisição parte **diretamente do navegador** para o provedor configurado pelo usuário:
-    - **Groq** (`https://api.groq.com/*`)
-    - **Google Gemini** (`https://generativelanguage.googleapis.com/*`)
-    - **OpenAI** (`https://api.openai.com/*`)
-    - **OpenRouter** (`https://openrouter.ai/*`)
-    - **Ollama local** (`http://localhost/*` ou `http://127.0.0.1/*`)
-    - **Endpoint HTTPS personalizado**, mediante autorização explícita do usuário sob demanda (`optional_host_permissions`).
-- O texto enviado a provedores externos fica sujeito às políticas de privacidade e termos do respectivo serviço escolhido pelo usuário.
+Instalações novas vêm com a IA habilitada em modo padrão. Nesta versão a URL do Worker vem vazia e precisa ser configurada. Para impedir revisões, desligue a camada de IA no popup ou nas configurações. Também é possível pausar o Harper por site. Importar um backup pode mudar essas preferências e os destinos. Confira o arquivo antes de restaurá-lo.
+
+**Quando há envio.** Nos dois modos, com IA configurada e habilitada, o padrão Auto envia o trecho e o contexto ao provedor após 1,5 s sem digitar, em edições elegíveis de duas ou mais palavras. Alt + I também envia sob demanda. Escolha Só Alt+I para impedir envios por pausa ou Desligada para impedir os dois disparos. A revisão não é aplicada automaticamente. Apenas Aplicar altera o texto. Dispensar e Escape fecham a proposta. Os filtros automáticos para campos protegidos e sinais de dados sensíveis são heurísticos. Pause o Harper em sites com conteúdo confidencial.
+
+**Atualização.** O antigo modo padrão que impunha a pausa desligada passa a usar Auto quando o formato legado é identificável. Preferências manuais explícitas e IA desligada são mantidas.
+
+**Modo padrão.** O navegador envia o trecho e até 500 caracteres de contexto de cada lado ao endereço configurado, com o identificador da instalação. O navegador limita o conjunto a 4.000 caracteres e o Worker aceita até 2.500. O Worker na Cloudflare recebe também o IP e encaminha o trecho e contexto com instruções de revisão à Groq por padrão. O operador pode configurar outro provedor. O código não inclui o IP, o identificador ou a chave pessoal na mensagem ao modelo.
+
+**Cota.** O Worker armazena IP e identificador em contadores separados, com dia UTC e quantidade de tentativas, e mantém um total diário. Na configuração fornecida são 40 por IP, 40 por instalação e 500 no total. A primeira reserva válida de um novo dia remove os registros anteriores da tabela ativa. Sem novas reservas eles podem permanecer por mais tempo. O contador não armazena o texto. Uma tentativa autorizada conta mesmo se o provedor falhar. Sem acesso à cota o serviço recusa a revisão.
+
+**Provedor próprio.** A revisão envia o trecho e o contexto diretamente ao endpoint escolhido, até 4.000 caracteres no conjunto. A preferência é lembrada ao voltar a ele. O endpoint pode ser local (Ollama), Groq, Gemini, OpenAI, OpenRouter ou outro compatível. A chave pessoal, se fornecida, autentica chamadas ao endpoint, inclusive para listar modelos. O destinatário pode observar o IP de origem.
+
+**Teste de conexão.** O botão envia uma frase fixa de exemplo ao destino selecionado mesmo com a camada desligada. No modo padrão ele também usa o identificador e consome cota. Desativar a IA não recolhe dados já enviados.
 
 ---
 
@@ -60,20 +63,20 @@ A extensão armazena dados exclusivamente no armazenamento local do navegador (`
 
 - **`storage`**: salvar localmente preferências, atalhos, gírias, palavras ignoradas, cache de sugestões e configurações da IA no `chrome.storage.local`.
 - **`activeTab`**: identificar o domínio da aba ativa ao abrir o popup ou usar o atalho `Alt + Shift + P` para ativar/pausar a extensão no site atual.
-- **`host_permissions` e `optional_host_permissions`**: permitir que o usuário conecte diretamente a extensão à API de IA escolhida (presets oficiais, servidor local `localhost`/`127.0.0.1`, ou endpoint HTTPS personalizado autorizado sob demanda).
+- **`host_permissions` e `optional_host_permissions`**: conectar a extensão ao Worker configurado ou à API de IA escolhida (presets oficiais, servidor local `localhost`/`127.0.0.1`, ou endpoint HTTPS personalizado autorizado sob demanda).
 - **`content_scripts` (`<all_urls>`)**: oferecer correção ortográfica, expansão de atalhos/gírias e revisão em campos de texto editáveis nos sites em que o usuário mantiver a extensão ativa.
 
 ---
 
 ## 6. Código remoto
 
-A extensão **não baixa nem executa código remoto**. Todos os scripts JavaScript, o módulo WebAssembly (`harper_ptbr_bg.wasm`) e o dicionário (`pt_br.fst`) estão empacotados integralmente na extensão.
+A extensão **não baixa nem executa código remoto**. Todos os scripts JavaScript, o módulo WebAssembly (`harper_ptbr_bg.wasm`) e o dicionário (`pt_br.fst.gz`) estão empacotados integralmente na extensão.
 
 ---
 
 ## 7. Compartilhamento e venda de dados
 
-O desenvolvedor não coleta, acessa, vende, aluga ou compartilha dados dos usuários com terceiros.
+Os destinatários da seção 4 processam os dados para revisão e controle de uso. O código não define os prazos de retenção de logs, backups ou conteúdo nos serviços externos. Consulte o operador do Worker, a Cloudflare e o provedor escolhido antes de enviar informações sensíveis.
 
 ---
 

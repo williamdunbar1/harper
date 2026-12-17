@@ -1,20 +1,25 @@
-const { DEFAULT_SETTINGS, mergeSettings } = globalThis.HARPER_DEFAULTS;
+const { mergeSettings } = globalThis.HARPER_DEFAULTS;
 
 let settings = mergeSettings();
 let currentHost = '';
 
-const statusDot = document.getElementById('statusDot');
 const statusBadge = document.getElementById('statusBadge');
 const openOptionsBtn = document.getElementById('openOptionsBtn');
 const modeAllBtn = document.getElementById('modeAll');
 const modeOnlyBtn = document.getElementById('modeOnly');
 const siteLabel = document.getElementById('siteLabel');
 const toggleSiteBtn = document.getElementById('toggleSiteBtn');
-const autoCorrectToggle = document.getElementById('autoCorrectToggle');
-const autoPunctuationToggle = document.getElementById('autoPunctuationToggle');
-const expandSlangToggle = document.getElementById('expandSlangToggle');
-const skipEnglishToggle = document.getElementById('skipEnglishToggle');
-const aiEnabledToggle = document.getElementById('aiEnabledToggle');
+const correction = [
+  ['autoCorrectToggle', 'autoCorrect'],
+  ['autoPunctuationToggle', 'autoPunctuation'],
+];
+const typing = [
+  ['predictionToggle', 'nextWordPrediction'],
+  ['expandSlangToggle', 'expandSlang'],
+  ['skipEnglishToggle', 'skipEnglish'],
+];
+const preferences = [...correction, ...typing].map(([id, key]) => [document.getElementById(id), key]).filter(([input]) => input);
+const aiReviewMode = document.getElementById('aiReviewMode');
 
 function isSiteActive(host) {
   if (!host) return false;
@@ -28,25 +33,30 @@ function saveSettings() {
   chrome.storage.local.set({ harperSettings: settings });
 }
 
+function updateCounts() {
+  for (const [id, group] of [['correctionCount', correction], ['typingCount', typing]]) {
+    const count = document.getElementById(id);
+    const active = group.filter(([, key]) => settings[key]).length;
+    count.textContent = active + '/' + group.length;
+    count.setAttribute('aria-label', active + ' de ' + group.length + ' ativos');
+  }
+}
+
 function render() {
+  updateCounts();
   modeAllBtn.classList.toggle('active', settings.mode === 'all');
   modeOnlyBtn.classList.toggle('active', settings.mode === 'only');
   modeAllBtn.setAttribute('aria-pressed', String(settings.mode === 'all'));
   modeOnlyBtn.setAttribute('aria-pressed', String(settings.mode === 'only'));
 
-  autoCorrectToggle.checked = Boolean(settings.autoCorrect);
-  autoPunctuationToggle.checked = Boolean(settings.autoPunctuation);
-  expandSlangToggle.checked = Boolean(settings.expandSlang);
-  skipEnglishToggle.checked = Boolean(settings.skipEnglish);
-  aiEnabledToggle.checked = Boolean(settings.ai?.enabled);
+  for (const [input, key] of preferences) input.checked = Boolean(settings[key]);
+  aiReviewMode.value = !settings.ai.enabled ? 'off' : settings.ai.autoAfterPause ? 'auto' : 'manual';
 
+  toggleSiteBtn.hidden = !currentHost;
   if (!currentHost) {
-    siteLabel.textContent = 'Página interna do navegador';
-    statusDot.className = 'dot off';
-    statusBadge.textContent = 'Inativo';
-    statusBadge.className = 'badge off';
-    toggleSiteBtn.textContent = 'Indisponível nesta aba';
-    toggleSiteBtn.className = 'btn-main';
+    siteLabel.textContent = 'O Harper não funciona nesta página.';
+    statusBadge.textContent = 'Página restrita';
+    statusBadge.className = 'badge';
     toggleSiteBtn.disabled = true;
     return;
   }
@@ -56,11 +66,10 @@ function render() {
   const siteStrong = document.createElement('strong');
   siteStrong.textContent = currentHost;
   siteLabel.appendChild(siteStrong);
-  statusDot.className = `dot ${active ? '' : 'off'}`;
-  statusBadge.textContent = active ? 'Ativo aqui' : 'Desativado';
+  statusBadge.textContent = active ? 'Ativo aqui' : 'Pausado aqui';
   statusBadge.className = `badge ${active ? 'on' : 'off'}`;
   toggleSiteBtn.disabled = false;
-  toggleSiteBtn.textContent = active ? 'Desativar neste site' : 'Ativar neste site';
+  toggleSiteBtn.textContent = active ? 'Pausar neste site' : 'Ativar neste site';
   toggleSiteBtn.className = `btn-main ${active ? 'disable' : 'enable'}`;
 }
 
@@ -80,8 +89,14 @@ modeOnlyBtn.addEventListener('click', () => {
   render();
 });
 
-aiEnabledToggle.addEventListener('change', () => {
-  settings.ai = { ...DEFAULT_SETTINGS.ai, ...(settings.ai || {}), enabled: aiEnabledToggle.checked };
+aiReviewMode.addEventListener('change', () => {
+  const mode = aiReviewMode.value;
+  const ai = settings.ai;
+  ai.enabled = mode !== 'off';
+  if (ai.enabled) {
+    ai.autoAfterPause = mode === 'auto';
+    ai[ai.aiMode === 'custom' ? 'customAutoAfterPause' : 'defaultAutoAfterPause'] = ai.autoAfterPause;
+  }
   saveSettings();
 });
 
@@ -102,14 +117,10 @@ toggleSiteBtn.addEventListener('click', () => {
   render();
 });
 
-[
-  [autoCorrectToggle, 'autoCorrect'],
-  [autoPunctuationToggle, 'autoPunctuation'],
-  [expandSlangToggle, 'expandSlang'],
-  [skipEnglishToggle, 'skipEnglish'],
-].forEach(([el, key]) => {
+preferences.forEach(([el, key]) => {
   el.addEventListener('change', () => {
     settings[key] = el.checked;
+    updateCounts();
     saveSettings();
   });
 });
@@ -126,7 +137,10 @@ async function init() {
     try {
       const parsed = new URL(tab.url);
       if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
-        currentHost = parsed.hostname.toLowerCase();
+        const host = parsed.hostname.toLowerCase();
+        const store = host === 'chromewebstore.google.com' ||
+          (host === 'chrome.google.com' && parsed.pathname.startsWith('/webstore'));
+        if (!store) currentHost = host;
       }
     } catch (_) {}
   }
@@ -136,6 +150,7 @@ async function init() {
       settings = mergeSettings(res.harperSettings);
     }
     render();
+    document.body.inert = false;
   });
 }
 

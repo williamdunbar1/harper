@@ -524,7 +524,7 @@ function loadBackground({ fetchImpl, wasmImpl, initialStorage = {}, ...chromeOpt
   code = `${readExt('ext/defaults.js')}\n${code}`;
   code += `\n;globalThis.__bg = {
     recordWord, recordCorrection, undoCorrection, applyCasing, prioritizeLints,
-    loadEngine, loadUserCache, listAiModels, callAiReview, sanitizeUserCache,
+    loadEngine, loadUserCache, listAiModels, callAiReview, sanitizeUserCache, frequencyIndex,
     reconcileAiTarget,
     getUserCache: () => userCache,
     setUserCache: (v) => { userCache = v; },
@@ -537,6 +537,11 @@ function loadBackground({ fetchImpl, wasmImpl, initialStorage = {}, ...chromeOpt
     clearTimeout,
     AbortController,
     URL,
+    Blob,
+    Response,
+    ReadableStream,
+    DecompressionStream,
+    TextDecoder,
     performance,
     chrome,
     fetch: fetchImpl || (async () => ({ ok: true, arrayBuffer: async () => new Uint8Array([1]).buffer })),
@@ -544,6 +549,7 @@ function loadBackground({ fetchImpl, wasmImpl, initialStorage = {}, ...chromeOpt
       init: async () => {},
       HarperPtBr: class {
         check() { return []; }
+        predict_next() { return null; }
       },
     },
   };
@@ -615,10 +621,12 @@ function loadContent({ hostname = 'chat.exemplo.com', initialStorage = {}, ...ch
     canAutoCorrectLint, runAutoCorrect, extractText,
     getContentEditableData, getCaretOffset, resolveEditableTarget, requestAiReview,
     findSentenceRange, buildAiReviewRequest,
-    scheduleCheck, renderLints, hideUI,
+    scheduleCheck, renderLints, hideUI, isSafePredictionContext,
+    schedulePrediction, renderPrediction, acceptPrediction, clearPrediction,
     getState: () => ({
       activeEl, currentLints, aiSuggestion, aiLoading, aiError, settings,
-      uiPanel, uiPill, isMinimized, lastAiAutoFix, lastAiText
+      uiPanel, uiPill, predictionEl, predictionSuggestion,
+      isMinimized, lastAiText
     }),
     setState: (patch) => {
       if ('activeEl' in patch) activeEl = patch.activeEl;
@@ -628,7 +636,6 @@ function loadContent({ hostname = 'chat.exemplo.com', initialStorage = {}, ...ch
       if ('aiError' in patch) aiError = patch.aiError;
       if ('isMinimized' in patch) isMinimized = patch.isMinimized;
       if ('settings' in patch) settings = patch.settings;
-      if ('lastAiAutoFix' in patch) lastAiAutoFix = patch.lastAiAutoFix;
       if ('lastAiText' in patch) lastAiText = patch.lastAiText;
     }
   };`;
@@ -645,6 +652,9 @@ function loadOptions({ initialStorage = {}, ...chromeOpts } = {}) {
   // Cria elementos mínimos esperados por options.js
   const ids = [
     'saveToast', 'pageTitle', 'pageDesc', 'optAutoCorrect', 'optAutoPunctuation',
+    'optNextWordPrediction',
+    'optAiMode', 'optAiWorkerUrl', 'defaultAiCard', 'customAiCard',
+    'customAutoPauseRow', 'testDefaultAiBtn', 'switchCustomAiBtn', 'defaultAiStatus',
     'optExpandSlang', 'optSkipEnglish', 'optModeAll', 'optModeOnly', 'sitesCardTitle',
     'sitesCardSub', 'navSitesCount', 'sitesChipGrid', 'siteDomainInput', 'addSiteBtn',
     'navShortcutsCount', 'shortcutsTable', 'newShortcutKey', 'newShortcutVal',
@@ -654,13 +664,14 @@ function loadOptions({ initialStorage = {}, ...chromeOpts } = {}) {
     'newIgnoredInput', 'addIgnoredBtn', 'optAiEnabled', 'optAiAutoPause',
     'optAiProvider', 'optAiModel', 'optAiKey', 'optAiBaseUrl', 'aiKeyHint',
     'navAiStatus', 'toggleAiKeyBtn', 'saveAiBtn', 'testAiBtn', 'aiTestStatus',
+    'optAiReviewMode',
     'fetchModelsBtn', 'aiModelsPicker', 'testerInput', 'testerMeta', 'testerResults',
     'optExportBtn', 'optImportBtn', 'optImportFile', 'resetSettingsBtn',
   ];
   for (const id of ids) {
     const tag = id.includes('Input') && !id.includes('tester') ? 'input'
       : id === 'testerInput' ? 'textarea'
-      : id === 'optAiProvider' || id === 'aiModelsPicker' ? 'select'
+      : id === 'optAiProvider' || id === 'optAiMode' || id === 'optAiReviewMode' || id === 'aiModelsPicker' ? 'select'
       : 'div';
     const el = doc.createElement(tag);
     el.setAttribute('id', id);
@@ -810,6 +821,17 @@ test('background: onCommand toggle-extension preserva configurações padrão co
   assert.deepEqual(toHost(storageData.harperSettings.disabledSites), ['example.com']);
 });
 
+test('background: PREDICT_NEXT retorna sem sugestão quando desativado', async () => {
+  const { dispatchMessage } = loadBackground({
+    initialStorage: {
+      harperSettings: { nextWordPrediction: false },
+    },
+  });
+  const response = await dispatchMessage({ type: 'PREDICT_NEXT', text: 'Eu vou ' });
+  assert.equal(response.ok, true);
+  assert.equal(response.word, null);
+});
+
 test('background: mensagens inválidas e CLEAR_USER_CACHE não quebram', async () => {
   const { dispatchMessage, messageListeners } = loadBackground();
   assert.equal(messageListeners[0](null, {}, () => {}), undefined);
@@ -818,6 +840,16 @@ test('background: mensagens inválidas e CLEAR_USER_CACHE não quebram', async (
 });
 
 // ===================== TESTES: OPTIONS.JS =====================
+
+test('options: predição é habilitada por padrão e pode ser persistida/desativada', () => {
+  const enabled = loadOptions();
+  assert.equal(enabled.opt.getSettings().nextWordPrediction, true);
+  assert.equal(enabled.doc.getElementById('optNextWordPrediction').checked, true);
+
+  enabled.doc.getElementById('optNextWordPrediction').checked = false;
+  enabled.doc.getElementById('optNextWordPrediction').dispatchEvent({ type: 'change' });
+  assert.equal(enabled.storageData.harperSettings.nextWordPrediction, false);
+});
 
 test('options: exportação de backup remove apiKey antes de gerar o Blob', async () => {
   const { doc, createdBlobs } = loadOptions({
@@ -983,11 +1015,17 @@ test('content: Alt + I dispara AI_REVIEW mesmo sem lints e Escape fecha painel d
     type: 'keydown',
     altKey: true,
     key: 'i',
+    isTrusted: true,
     preventDefault() { prevented = true; },
   });
 
   assert.equal(prevented, true);
-  assert.ok(sentMessages.some((m) => m.type === 'AI_REVIEW'));
+  for (const flags of [{ isTrusted: false }, { isTrusted: true, repeat: true }]) {
+    doc.dispatchEvent({ type: 'keydown', key: 'i', altKey: true, ...flags, preventDefault() {} });
+  }
+  const reviews = sentMessages.filter(m => m.type === 'AI_REVIEW');
+  assert.equal(reviews.length, 1);
+  assert.equal(reviews[0].trigger, 'shortcut');
 
   // Simula painel de IA aberto sem lints do WASM e aperta Escape
   ct.setState({ aiLoading: false, aiSuggestion: { original: 'a', corrected: 'b', ms: '10' } });
@@ -1119,7 +1157,7 @@ test('content: aiError com HTML bruto não cria elementos no Shadow DOM e reques
   doc.body.appendChild(ta);
   ta.focus();
 
-  ct.requestAiReview(ta, { forceExpand: true });
+  ct.requestAiReview(ta, 'shortcut');
   assert.equal(sentMessages.some((m) => m.type === 'AI_REVIEW'), false);
 
   // Em site ativo, erro HTML da API deve renderizar como texto puro
@@ -1140,10 +1178,10 @@ test('content: aiError com HTML bruto não cria elementos no Shadow DOM e reques
   assert.ok(panel.textContent.includes('<b>Bad Gateway</b>'));
 });
 
-test('content: autoApply limpa lints antigos e scheduleCheck ignora resposta obsoleta', async () => {
+test('content: proposta não altera o campo e scheduleCheck ignora resposta obsoleta', async () => {
   const { ct, doc, chrome } = loadContent({
     initialStorage: {
-      harperSettings: { mode: 'all', ai: { enabled: true } },
+      harperSettings: { mode: 'all', ai: { enabled: true, aiMode: 'custom', apiKey: 'fixture', autoAfterPause: true } },
     },
   });
 
@@ -1162,9 +1200,10 @@ test('content: autoApply limpa lints antigos e scheduleCheck ignora resposta obs
     }
   };
 
-  ct.requestAiReview(ta, { autoApply: true });
-  assert.equal(ta.value, 'Texto novo revisado');
-  assert.deepEqual(toHost(ct.getState().currentLints), []);
+  ct.requestAiReview(ta, 'pause');
+  assert.equal(ta.value, 'texto antigo errado');
+  assert.equal(ct.getState().aiSuggestion.corrected, 'Texto novo revisado');
+  ct.setState({ currentLints: [] });
 
   // Testa resposta vencida em scheduleCheck
   let capturedCb = null;
@@ -1189,7 +1228,7 @@ test('popup.js preenche siteLabel com textContent e preserva defaults de ai', as
   const popupIds = [
     'statusDot', 'statusBadge', 'openOptionsBtn', 'modeAll', 'modeOnly',
     'siteLabel', 'toggleSiteBtn', 'autoCorrectToggle', 'autoPunctuationToggle',
-    'expandSlangToggle', 'skipEnglishToggle', 'aiEnabledToggle',
+    'expandSlangToggle', 'skipEnglishToggle', 'aiReviewMode', 'correctionCount', 'typingCount',
   ];
   for (const id of popupIds) {
     const tag = id.endsWith('Toggle') ? 'input' : id.endsWith('Btn') ? 'button' : 'div';
@@ -1214,8 +1253,8 @@ test('popup.js preenche siteLabel com textContent e preserva defaults de ai', as
   assert.equal(siteLabel.textContent, 'Site atual: exemplo.com');
   assert.equal(siteLabel.querySelectorAll('strong').length, 1);
 
-  const aiToggle = doc.getElementById('aiEnabledToggle');
-  aiToggle.checked = true;
+  const aiToggle = doc.getElementById('aiReviewMode');
+  aiToggle.value = 'auto';
   aiToggle.dispatchEvent({ type: 'change' });
   assert.equal(storageData.harperSettings.ai.enabled, true);
   assert.equal(storageData.harperSettings.ai.provider, 'groq');
@@ -1228,18 +1267,18 @@ test('popup.js preenche siteLabel com textContent e preserva defaults de ai', as
   assert.equal(modeOnly.getAttribute('aria-pressed'), 'true');
 });
 
-test('popup.html mantém #aiEnabledToggle dentro de .commands e manifest.json não expõe web_accessible_resources', () => {
+test('popup.html mantém #aiReviewMode dentro de .commands e manifest.json não expõe web_accessible_resources', () => {
   const popupHtml = readExt('ext/popup.html');
   const commandsMatch = popupHtml.match(/<div class="commands">([\s\S]*?)<\/div>\s*<div class="footer">/);
   assert.ok(commandsMatch, 'Bloco .commands não encontrado antes do .footer');
-  assert.ok(commandsMatch[1].includes('id="aiEnabledToggle"'), 'aiEnabledToggle deve estar dentro de .commands');
+  assert.ok(commandsMatch[1].includes('id="aiReviewMode"'), 'aiReviewMode deve estar dentro de .commands');
 
   const manifest = JSON.parse(readExt('ext/manifest.json'));
   assert.equal(manifest.web_accessible_resources, undefined);
 
   const optionsHtml = readExt('ext/options.html');
   assert.ok(!optionsHtml.includes('botão no painel'));
-  assert.ok(optionsHtml.includes('2+ palavras'));
+  assert.ok(optionsHtml.includes('Só Alt + I'));
   assert.ok(optionsHtml.includes('<script src="defaults.js"></script>'));
   assert.ok(optionsHtml.includes('<kbd>Alt + I</kbd>'));
   assert.ok(optionsHtml.includes('<kbd>Esc</kbd>'));
@@ -1382,7 +1421,7 @@ test('IA: respeita limite de AI_MAX_CHARS (4000) em content.js e background.js',
   ta.focus();
   ct.setState({ activeEl: ta, currentLints: [] });
 
-  ct.requestAiReview(ta, { forceExpand: true });
+  ct.requestAiReview(ta, 'shortcut');
   assert.equal(sentMessages.some((m) => m.type === 'AI_REVIEW'), false);
   assert.ok(ct.getState().aiError.includes('4000'));
   assert.equal(ct.getState().uiPanel.classList.contains('visible'), true);
@@ -1418,58 +1457,38 @@ test('IA: respeita limite de AI_MAX_CHARS (4000) em content.js e background.js',
     }),
     /4000/
   );
-  const msgRes = await dispatchMessage({ type: 'AI_REVIEW', text: 'a'.repeat(4001) });
+  const msgRes = await dispatchMessage({ type: 'AI_REVIEW', trigger: 'shortcut', destination: JSON.stringify(["custom","groq","https://api.groq.com/openai/v1/chat/completions","llama-3.3-70b-versatile"]), text: 'a'.repeat(4001) });
   assert.equal(msgRes.ok, false);
   assert.ok(msgRes.error.includes('4000'));
   assert.equal(fetchCalled, false);
 });
 
-test('content: Ctrl+Z desfaz revisão automática da IA (autoAfterPause) e aplicação manual mantém comportamento normal', () => {
+test('IA aguarda clique confiável nos dois disparos, sem aceitar por tecla ou evento sintético', () => {
   const { ct, doc, chrome } = loadContent({
-    initialStorage: {
-      harperSettings: { mode: 'all', ai: { enabled: true, autoAfterPause: true } },
-    },
+    initialStorage: { harperSettings: { ai: { aiMode: 'default', workerUrl: 'https://worker.test', autoAfterPause: true } } },
   });
-
   const ta = doc.createElement('textarea');
   ta.value = 'nois vai resolver isso';
   ta.setSelectionRange(ta.value.length, ta.value.length);
   doc.body.appendChild(ta);
   ta.focus();
   ct.setState({ activeEl: ta });
-
   chrome.runtime._nextHandler = (msg, cb) => {
-    if (msg.type === 'AI_REVIEW') {
-      cb({ ok: true, corrected: 'Nós vamos resolver isso.', ms: '14' });
-    }
+    if (msg.type === 'AI_REVIEW') cb({ ok: true, corrected: 'Nós vamos resolver isso.', ms: '14' });
   };
-
-  ct.requestAiReview(ta, { autoApply: true });
-  assert.equal(ta.value, 'Nós vamos resolver isso.');
-  assert.ok(ct.getState().lastAiAutoFix);
-  assert.ok(ct.getState().aiError.includes('Ctrl+Z'));
-
-  let prevented = false;
-  doc.dispatchEvent({
-    type: 'keydown',
-    ctrlKey: true,
-    key: 'z',
-    preventDefault() { prevented = true; },
-  });
-
-  assert.equal(prevented, true);
-  assert.equal(ta.value, 'nois vai resolver isso');
-  assert.equal(ta.selectionStart, 'nois vai resolver isso'.length);
-  assert.equal(ct.getState().lastAiAutoFix, null);
-  assert.equal(ct.getState().lastAiText, 'nois vai resolver isso');
-
-  // Aplicação manual pelo botão não deve registrar lastAiAutoFix
-  ct.requestAiReview(ta, { forceExpand: true, autoApply: false });
-  const applyBtn = ct.getState().uiPanel.querySelectorAll('.btn')[0];
-  assert.ok(applyBtn, 'Botão Aplicar revisão deve existir');
-  applyBtn.dispatchEvent({ type: 'mousedown', preventDefault() {} });
-  assert.equal(ta.value, 'Nós vamos resolver isso.');
-  assert.equal(ct.getState().lastAiAutoFix, null);
+  for (const trigger of ['pause', 'shortcut']) {
+    ta.value = 'nois vai resolver isso';
+    ct.requestAiReview(ta, trigger);
+    const apply = ct.getState().uiPanel.querySelectorAll('.btn')[0];
+    assert.equal(apply.textContent, 'Aplicar');
+    apply.dispatchEvent({ type: 'mousedown', preventDefault() {} });
+    apply.dispatchEvent({ type: 'click', isTrusted: false });
+    for (const key of ['Tab', 'ArrowRight', ' ']) doc.dispatchEvent({ type: 'keydown', key });
+    assert.equal(ta.value, 'nois vai resolver isso');
+    apply.dispatchEvent({ type: 'click', isTrusted: true });
+    assert.equal(ta.value, 'Nós vamos resolver isso.');
+    assert.equal(ct.getState().aiSuggestion, null);
+  }
 });
 
 test('permissões CWS: manifest restrito, solicitação sob demanda em options.js e checagem em background.js', async () => {
@@ -1481,6 +1500,7 @@ test('permissões CWS: manifest restrito, solicitação sob demanda em options.j
     'https://openrouter.ai/*',
     'http://localhost/*',
     'http://127.0.0.1/*',
+    'https://harper-ptbr-ai-worker.williamjmd16.workers.dev/*',
   ]);
   assert.deepEqual(manifest.optional_host_permissions, ['https://*/*']);
   assert.deepEqual(manifest.content_scripts[0].js, ['defaults.js', 'content.js']);
@@ -1636,4 +1656,588 @@ test('content: autocorreção aprimorada em textarea e contenteditable com prote
   ct.runAutoCorrect(ce, 'Sem informacao ', 15);
   assert.equal(ct.extractText(ce), 'Sem informação ');
   assert.equal(ct.getCaretOffset(ce), 15);
+});
+
+test('content: predição offline usa ghost text seguro e Tab aceita, Escape descarta', () => {
+  const { ct, doc } = loadContent();
+  const ta = doc.createElement('textarea');
+  doc.body.appendChild(ta);
+  ta.value = 'Eu vou ';
+  ta.setSelectionRange(ta.value.length, ta.value.length);
+  ta.focus();
+  ct.setState({ activeEl: ta });
+
+  assert.equal(ct.isSafePredictionContext(ta), 'Eu vou ');
+  ct.renderPrediction(ta, 'para');
+  assert.equal(ct.getState().predictionSuggestion.word, 'para');
+  assert.equal(ct.getState().predictionEl.classList.contains('visible'), true);
+
+  assert.equal(ct.acceptPrediction(), true);
+  assert.equal(ta.value, 'Eu vou para');
+  assert.equal(ta.selectionStart, ta.value.length);
+  assert.equal(ct.getState().predictionSuggestion, null);
+
+  ta.value = 'https://exemplo.com ';
+  ta.setSelectionRange(ta.value.length, ta.value.length);
+  assert.equal(ct.isSafePredictionContext(ta), null);
+
+  ta.value = 'Eu vou ';
+  ta.setSelectionRange(ta.value.length, ta.value.length);
+  ct.renderPrediction(ta, 'fazer');
+  ct.clearPrediction();
+  assert.equal(ct.getState().predictionSuggestion, null);
+  assert.equal(ct.getState().predictionEl.classList.contains('visible'), false);
+
+  ct.setState({ settings: { ...ct.getState().settings, nextWordPrediction: false } });
+  ta.value = 'Eu vou ';
+  ta.setSelectionRange(ta.value.length, ta.value.length);
+  assert.equal(ct.isSafePredictionContext(ta), null);
+  ct.renderPrediction(ta, 'para');
+  assert.equal(ct.getState().predictionSuggestion, null);
+});
+
+test('content: input com autocorreção padrão renderiza predição em textarea', async () => {
+  const { ct, doc, chrome, sentMessages } = loadContent();
+  chrome.runtime._nextHandler = (message, callback) => {
+    callback(message.type === 'PREDICT_NEXT'
+      ? { ok: true, word: 'para' }
+      : { ok: true, lints: [], ms: '1.0' });
+  };
+  const ta = doc.createElement('textarea');
+  doc.body.appendChild(ta);
+  ta.value = 'Eu vou ';
+  ta.setSelectionRange(ta.value.length, ta.value.length);
+  ta.focus();
+
+  doc.dispatchEvent({ type: 'input', target: ta, inputType: 'insertText' });
+  await new Promise((resolve) => setTimeout(resolve, 300));
+
+  assert.equal(sentMessages.some((message) => message.type === 'PREDICT_NEXT'), true);
+  assert.equal(ct.getState().predictionSuggestion.word, 'para');
+  assert.equal(ct.getState().predictionEl.classList.contains('visible'), true);
+});
+
+test('regressão predição: renderLints sem avisos não apaga ghost text e Escape/ArrowRight/Shift funcionam', () => {
+  const { ct, doc } = loadContent();
+  const ta = doc.createElement('textarea');
+  doc.body.appendChild(ta);
+  ta.value = 'Eu vou ';
+  ta.setSelectionRange(ta.value.length, ta.value.length);
+  ta.focus();
+  ct.setState({ activeEl: ta });
+
+  ct.renderPrediction(ta, 'para');
+  assert.equal(ct.getState().predictionEl.classList.contains('visible'), true);
+
+  // Checagem ortográfica com 0 lints chama hideUI(false) e NÃO deve esconder a predição
+  ct.renderLints(ta, [], '0.5');
+  assert.equal(ct.getState().predictionSuggestion.word, 'para');
+  assert.equal(ct.getState().predictionEl.classList.contains('visible'), true);
+
+  // Escape sem painel nem pílula abertos deve descartar a predição
+  let escPrevented = false;
+  doc.dispatchEvent({
+    type: 'keydown',
+    key: 'Escape',
+    preventDefault() { escPrevented = true; },
+  });
+  assert.equal(escPrevented, true);
+  assert.equal(ct.getState().predictionSuggestion, null);
+  assert.equal(ct.getState().predictionEl.classList.contains('visible'), false);
+
+  // Shift+ArrowRight não deve aceitar; ArrowRight simples deve aceitar
+  ct.renderPrediction(ta, 'para');
+  let shiftPrevented = false;
+  doc.dispatchEvent({
+    type: 'keydown',
+    key: 'ArrowRight',
+    shiftKey: true,
+    preventDefault() { shiftPrevented = true; },
+  });
+  assert.equal(shiftPrevented, false);
+  assert.equal(ta.value, 'Eu vou ');
+
+  let arrowPrevented = false;
+  doc.dispatchEvent({
+    type: 'keydown',
+    key: 'ArrowRight',
+    preventDefault() { arrowPrevented = true; },
+  });
+  assert.equal(arrowPrevented, true);
+  assert.equal(ta.value, 'Eu vou para');
+});
+
+test('regressão predição: contenteditable com NBSP, assinatura abaixo, seleção movida e toggle ao vivo', async () => {
+  const { ct, doc, chrome, sentMessages } = loadContent({
+    // Simula storage legado de versão anterior sem a chave nextWordPrediction
+    initialStorage: {
+      harperSettings: { mode: 'all', autoCorrect: true },
+    },
+  });
+  assert.equal(ct.getState().settings.nextWordPrediction, true);
+
+  // Contenteditable com NBSP (\u00A0) como o Chrome gera ao apertar Espaço
+  const ce = doc.createElement('div');
+  ce.setAttribute('contenteditable', 'true');
+  const txtNode = doc.createTextNode('Eu vou\u00A0');
+  ce.appendChild(txtNode);
+  doc.body.appendChild(ce);
+  ce.focus();
+  const r = doc.createRange();
+  r.setStart(txtNode, txtNode.length);
+  r.collapse(true);
+  doc._selection = createMockSelection(txtNode, txtNode.length);
+  doc._selection.addRange(r);
+  ct.setState({ activeEl: ce });
+
+  assert.equal(ct.isSafePredictionContext(ce), 'Eu vou\u00A0');
+  ct.renderPrediction(ce, 'para');
+  assert.equal(ct.getState().predictionEl.classList.contains('visible'), true);
+  assert.equal(ct.acceptPrediction(), true);
+  assert.equal(ct.extractText(ce), 'Eu vou\u00A0para', 'Não deve inserir espaço duplo após NBSP');
+
+  // Textarea com assinatura na linha de baixo (ex.: Gmail)
+  const ta = doc.createElement('textarea');
+  doc.body.appendChild(ta);
+  ta.value = 'Eu vou \nAtenciosamente';
+  ta.setSelectionRange(7, 7);
+  ta.focus();
+  ct.setState({ activeEl: ta });
+  assert.equal(ct.isSafePredictionContext(ta), 'Eu vou ');
+  ct.renderPrediction(ta, 'para');
+  assert.equal(ct.acceptPrediction(), true);
+  assert.equal(ta.value, 'Eu vou para\nAtenciosamente');
+
+  // Não deve prever após quebra de linha ou pontuação final ou no meio de linha
+  ta.value = 'Eu vou\n';
+  ta.setSelectionRange(7, 7);
+  assert.equal(ct.isSafePredictionContext(ta), null);
+
+  ta.value = 'Eu vou. ';
+  ta.setSelectionRange(8, 8);
+  assert.equal(ct.isSafePredictionContext(ta), null);
+
+  ta.value = 'Eu vou agora';
+  ta.setSelectionRange(7, 7);
+  assert.equal(ct.isSafePredictionContext(ta), null);
+
+  // Mover cursor para longe do fim via selectionchange limpa predição ativa
+  ta.value = 'Eu vou ';
+  ta.setSelectionRange(7, 7);
+  ct.renderPrediction(ta, 'para');
+  assert.equal(ct.getState().predictionSuggestion.word, 'para');
+  ta.setSelectionRange(3, 3);
+  doc.dispatchEvent({ type: 'selectionchange' });
+  assert.equal(ct.getState().predictionSuggestion, null);
+  assert.equal(ct.getState().predictionEl.classList.contains('visible'), false);
+
+  // Desativar nextWordPrediction via chrome.storage oculta ghost text ativo e bloqueia novos pedidos
+  ta.setSelectionRange(7, 7);
+  ct.renderPrediction(ta, 'para');
+  assert.equal(ct.getState().predictionEl.classList.contains('visible'), true);
+  sentMessages.length = 0;
+  await chrome.storage.local.set({ harperSettings: { mode: 'all', nextWordPrediction: false } });
+  assert.equal(ct.getState().predictionSuggestion, null);
+  assert.equal(ct.getState().predictionEl.classList.contains('visible'), false);
+  ct.schedulePrediction(ta);
+  await new Promise((resolve) => setTimeout(resolve, 200));
+  assert.equal(sentMessages.some((m) => m.type === 'PREDICT_NEXT'), false);
+});
+
+test('regressão background/defaults: storage legado sem nextWordPrediction ativa por padrão e desativado evita motor', async () => {
+  let predictCalls = 0;
+  const legacyBg = loadBackground({
+    initialStorage: { harperSettings: { mode: 'all', autoCorrect: true } },
+    wasmImpl: {
+      init: async () => {},
+      HarperPtBr: class {
+        check() { return []; }
+        predict_next(text) {
+          predictCalls += 1;
+          return text.includes('Eu vou') ? 'para' : null;
+        }
+      },
+    },
+  });
+  const resOn = await legacyBg.dispatchMessage({ type: 'PREDICT_NEXT', text: 'Eu vou ' });
+  assert.equal(resOn.ok, true);
+  assert.equal(resOn.word, 'para');
+  assert.equal(predictCalls, 1);
+
+  await legacyBg.chrome.storage.local.set({ harperSettings: { mode: 'all', nextWordPrediction: false } });
+  const resOff = await legacyBg.dispatchMessage({ type: 'PREDICT_NEXT', text: 'Eu vou ' });
+  assert.equal(resOff.ok, true);
+  assert.equal(resOff.word, null);
+  assert.equal(predictCalls, 1, 'Não deve invocar predict_next quando desativado');
+
+  // mergeSettings normaliza undefined/null para true
+  assert.equal(globalThis.HARPER_DEFAULTS.mergeSettings({ nextWordPrediction: undefined }).nextWordPrediction, true);
+  assert.equal(globalThis.HARPER_DEFAULTS.mergeSettings({ nextWordPrediction: null }).nextWordPrediction, true);
+  assert.equal(globalThis.HARPER_DEFAULTS.mergeSettings({ nextWordPrediction: false }).nextWordPrediction, false);
+});
+
+test('IA 2ª camada: migração legado com/sem chave e modo padrão sob demanda', () => {
+  const vmDefaults = `${readExt('ext/defaults.js')}\n;globalThis.__defaults = HARPER_DEFAULTS;`;
+  const sandbox = { console, URL };
+  sandbox.globalThis = sandbox;
+  vm.runInNewContext(vmDefaults, sandbox);
+  const defaults = sandbox.__defaults;
+
+  const legacyWithKey = defaults.mergeSettings({
+    ai: { enabled: true, provider: 'groq', apiKey: 'sk-legada', model: 'm', baseUrl: 'https://api.groq.com/v1/chat/completions' },
+  });
+  assert.equal(legacyWithKey.ai.aiMode, 'custom');
+  assert.equal(legacyWithKey.ai.apiKey, 'sk-legada');
+
+  const legacyWithoutKey = defaults.mergeSettings({ ai: { enabled: false, apiKey: '', provider: 'groq' } });
+  assert.equal(legacyWithoutKey.ai.aiMode, 'default');
+  assert.equal(legacyWithoutKey.ai.enabled, false);
+  assert.equal(legacyWithoutKey.ai.autoAfterPause, true);
+  const imported = defaults.mergeSettings({ ai: { aiMode: 'default', autoAfterPause: true } });
+  assert.equal(imported.ai.autoAfterPause, true);
+  assert.equal(imported.ai.customAutoAfterPause, true);
+  for (const profile of [
+    { provider: 'ollama' },
+    { provider: 'custom', baseUrl: 'http://127.0.0.1:8000/v1' },
+    { baseUrl: 'https://example.test/v1' },
+  ]) {
+    const { ai } = defaults.mergeSettings({ ai: { ...profile, enabled: false, autoAfterPause: true } });
+    assert.equal(ai.aiMode, 'custom');
+    assert.equal(ai.baseUrl, profile.baseUrl || defaults.AI_PROVIDERS.ollama.url);
+    assert.equal(ai.autoAfterPause, true);
+    assert.equal(ai.enabled, false);
+  }
+});
+
+test('IA padrão: exige permissão para outro Worker e trata 429 sem enviar Authorization', async () => {
+  let sentHeaders = null;
+  const { dispatchMessage } = loadBackground({
+    initialStorage: {
+      harperSettings: {
+        ai: { aiMode: 'default', enabled: true, autoAfterPause: false, workerUrl: 'https://harper-worker.workers.dev' },
+      },
+    },
+  });
+  const missing = await dispatchMessage({ type: 'AI_REVIEW', trigger: 'shortcut', destination: JSON.stringify(["default","https://harper-worker.workers.dev"]), text: 'texto correto', review: { targetText: 'texto correto' } });
+  assert.equal(missing.ok, false);
+  assert.match(missing.error, /Sem permissão/);
+
+  const limited = loadBackground({
+    initialStorage: {
+      harperSettings: {
+        ai: { aiMode: 'default', enabled: true, workerUrl: '' },
+      },
+    },
+    fetchImpl: async (url, options) => {
+      sentHeaders = options.headers;
+      return new Response(JSON.stringify({
+        message: 'Limite diário da IA padrão atingido. Aguarde a renovação diária ou ative sua própria API key nas configurações.',
+      }), { status: 429 });
+    },
+  });
+  const res = await limited.dispatchMessage({ type: 'AI_REVIEW', trigger: 'shortcut', destination: JSON.stringify(["default","https://harper-ptbr-ai-worker.williamjmd16.workers.dev"]), text: 'texto correto', review: { targetText: 'texto correto' } });
+  assert.equal(res.ok, false);
+  assert.match(res.error, /Limite diário/);
+  assert.equal(Object.hasOwn(sentHeaders, 'Authorization'), false);
+  assert.ok(sentHeaders['X-Harper-Client-Id']);
+});
+
+test('IA padrão e BYOK preservam fluxo e backup nunca exporta apiKey', () => {
+  const { opt, doc } = loadOptions({
+    initialStorage: {
+      harperSettings: {
+        ai: { aiMode: 'default', enabled: true, autoAfterPause: false, apiKey: '', workerUrl: 'https://worker.test' },
+      },
+    },
+  });
+  assert.equal(doc.getElementById('optAiMode').value, 'default');
+  assert.equal(doc.getElementById('defaultAiCard').style.display, 'block');
+  assert.equal(doc.getElementById('customAiCard').style.display, 'none');
+
+  const reviewMode = doc.getElementById('optAiReviewMode');
+  assert.equal(reviewMode.value, 'manual');
+  reviewMode.value = 'auto';
+  reviewMode.dispatchEvent({ type: 'change' });
+  assert.equal(opt.getSettings().ai.enabled, true);
+  assert.equal(opt.getSettings().ai.autoAfterPause, true);
+  reviewMode.value = 'off';
+  reviewMode.dispatchEvent({ type: 'change' });
+  assert.equal(opt.getSettings().ai.enabled, false);
+
+  doc.getElementById('optAiMode').value = 'custom';
+  doc.getElementById('optAiMode').dispatchEvent({ type: 'change' });
+  assert.equal(opt.getSettings().ai.aiMode, 'custom');
+
+  opt.getSettings().ai.apiKey = 'SECRET';
+  opt.getSettings().ai.provider = 'groq';
+  doc.getElementById('optExportBtn').click();
+});
+
+test('background: loadEngine descomprime ext/data/pt_br.fst.gz via DecompressionStream nativo', async () => {
+  const gzPath = path.join(ROOT, 'ext/data/pt_br.fst.gz');
+  const gzBuf = fs.readFileSync(gzPath);
+  let requestedUrl = '';
+  let receivedBytes = null;
+
+  const { bg } = loadBackground({
+    fetchImpl: async (url) => {
+      requestedUrl = String(url);
+      return new Response(gzBuf, { status: 200 });
+    },
+    wasmImpl: {
+      init: async () => {},
+      HarperPtBr: class {
+        constructor(bytes) {
+          receivedBytes = bytes;
+        }
+        check() { return []; }
+        predict_next() { return null; }
+      },
+    },
+  });
+
+  const eng = await bg.loadEngine();
+  assert.ok(eng);
+  assert.match(requestedUrl, /data\/pt_br\.fst\.gz$/);
+  assert.equal(receivedBytes?.constructor?.name, 'Uint8Array');
+  assert.ok(receivedBytes.byteLength > gzBuf.byteLength, 'FST descomprimido deve ser maior que o .gz');
+  assert.notEqual(receivedBytes[0], 0x1f, 'Bytes enviados ao WASM devem estar descomprimidos');
+});
+
+test('IA em modo manual rejeita pausa, disparo ausente e destino antigo antes do fetch', async () => {
+  const ai = { aiMode: 'default', enabled: true, workerUrl: 'https://worker.test', autoAfterPause: false };
+  let calls = 0;
+  const { dispatchMessage } = loadBackground({
+    initialStorage: { harperSettings: { ai } },
+    fetchImpl: async (url) => {
+      if (String(url).startsWith('chrome-extension://')) return new Response(new Uint8Array([1]));
+      calls++;
+      throw new Error('unexpected fetch');
+    },
+  });
+  for (const [trigger, url] of [['pause', ai.workerUrl], [undefined, ai.workerUrl], ['shortcut', 'https://old.test']]) {
+    const result = await dispatchMessage({
+      type: 'AI_REVIEW', trigger, destination: JSON.stringify(['default', url]), text: 'texto fictício',
+    });
+    assert.equal(result.ok, false);
+  }
+  assert.equal(calls, 0);
+});
+
+test('IA mantém chave, pausa e opt-out ao trocar de modo', () => {
+  const ai = { aiMode: 'custom', apiKey: 'fake', enabled: false, autoAfterPause: true };
+  const { opt, doc } = loadOptions({ initialStorage: { harperSettings: { ai } } });
+  const mode = doc.getElementById('optAiMode');
+  for (const value of ['default', 'custom']) {
+    mode.value = value;
+    mode.dispatchEvent({ type: 'change' });
+    const current = opt.getSettings().ai;
+    assert.equal(current.apiKey, 'fake');
+    assert.equal(current.enabled, false);
+    assert.equal(current.autoAfterPause, true);
+  }
+});
+
+test('previsão pessoal persiste frequências, respeita contexto, desativação e limpeza', async () => {
+  const wasmImpl = {
+    init: async () => {},
+    HarperPtBr: class {
+      known_word(w) { return ['dia', 'trabalho', 'trave', 'bom'].includes(w); }
+      predict_next(text) { return text === 'muito bom ' ? 'mesmo' : null; }
+    },
+  };
+  const first = loadBackground({ wasmImpl, initialStorage: {
+    harperUserCache: { wordFreq: { trave: 1 }, typoFreq: { voce: { você: 2 } } },
+  } });
+  for (const word of ['dia', 'trabalho', 'dia', 'trabalho', 'dia', 'xyzzy']) {
+    await first.dispatchMessage({ type: 'LEARN_WORD', previous: 'bom', word });
+  }
+  await new Promise(resolve => setTimeout(resolve, 1650));
+  const cache = first.storageData.harperUserCache;
+  assert.deepEqual(toHost(cache.pairFreq), { 'bom dia': 3, 'bom trabalho': 2 });
+  assert.equal(cache.typoFreq.voce.você, 2);
+  const second = loadBackground({ wasmImpl, initialStorage: { harperUserCache: cache } });
+  const predict = async text => (await second.dispatchMessage({ type: 'PREDICT_NEXT', text })).word;
+  assert.equal(await predict('bom '), 'dia');
+  assert.equal(await predict('muito bom '), 'mesmo');
+  assert.equal(await predict('Tra'), 'trabalho');
+  assert.equal(await predict('zx'), null);
+  await second.chrome.storage.local.set({ harperSettings: { nextWordPrediction: false } });
+  await second.dispatchMessage({ type: 'LEARN_WORD', previous: 'bom', word: 'dia' });
+  assert.equal(second.bg.getUserCache().wordFreq.dia, 3);
+  assert.equal(await predict('Tra'), null);
+  await second.chrome.storage.local.set({ harperSettings: { nextWordPrediction: true } });
+  await second.dispatchMessage({ type: 'CLEAR_USER_CACHE' });
+  assert.equal(await predict('bom '), null);
+  assert.equal(await predict('Tra'), null);
+  assert.equal(second.storageData.harperUserCache, undefined);
+});
+
+test('prefixo só insere o sufixo e a seleção invalida respostas e aceitações antigas', async () => {
+  const { ct, doc, chrome } = loadContent();
+  const ta = doc.createElement('textarea');
+  doc.body.appendChild(ta);
+  ta.focus();
+  ct.setState({ activeEl: ta });
+  const put = text => {
+    ta.value = text;
+    ta.setSelectionRange(text.length, text.length);
+  };
+  for (const [text, word, suffix] of [
+    ['Testando a texto fantas', 'fantasma', 'ma'], ['AÇ', 'açúcar', 'ÚCAR'],
+  ]) {
+    put(text);
+    ct.renderPrediction(ta, word);
+    assert.equal(ct.getState().predictionEl.textContent, suffix);
+    assert.equal(ct.acceptPrediction(), true);
+    assert.equal(ta.value, text + suffix);
+  }
+  const lines = 'eu vou para \neu preciso de ';
+  put(lines);
+  ct.renderPrediction(ta, 'ajuda');
+  ta.setSelectionRange(12, 12);
+  assert.equal(ct.acceptPrediction(), false);
+  assert.equal(ta.value, lines);
+  let reply;
+  chrome.runtime._nextHandler = (message, callback) => {
+    if (message.type === 'PREDICT_NEXT') reply = callback;
+    else callback({ ok: true, lints: [] });
+  };
+  put(lines);
+  ct.schedulePrediction(ta);
+  await new Promise(resolve => setTimeout(resolve, 180));
+  ta.setSelectionRange(12, 12);
+  doc.dispatchEvent({ type: 'selectionchange' });
+  put(lines);
+  reply({ ok: true, word: 'ajuda' });
+  assert.equal(ct.getState().predictionSuggestion, null);
+});
+
+test('aprendizado exige delimitador digitado e ignora conteúdo protegido e campos privados', () => {
+  const { doc, sentMessages } = loadContent();
+  const ta = doc.createElement('textarea');
+  doc.body.appendChild(ta);
+  ta.focus();
+  const type = value => {
+    ta.value = value;
+    ta.setSelectionRange(value.length, value.length);
+    doc.dispatchEvent({ type: 'input', target: ta, inputType: 'insertText', isTrusted: true, data: value.at(-1) });
+  };
+  for (const value of ['bom d', 'bom di', 'bom dia', 'bom dia ', 'bom dia  ',
+    'https://site.com teste ', 'senha segredo ', 'token: chave ', 'const teste ', 'casa.']) type(value);
+  ta.setAttribute('autocomplete', 'one-time-code');
+  type('bom trabalho ');
+  const learned = sentMessages.filter(m => m.type === 'LEARN_WORD');
+  assert.deepEqual(toHost(learned), [{ type: 'LEARN_WORD', word: 'dia', previous: 'bom' }]);
+});
+
+test('dados distribuídos completam prefixos curtos, válidos e longos com cache vazio', async () => {
+  const module = fs.readFileSync(path.join(ROOT, 'ext/pkg/harper_ptbr.js')).toString('base64');
+  const { initSync, HarperPtBr } = await import('data:text/javascript;base64,' + module);
+  const { dispatchMessage, bg } = loadBackground({
+    wasmImpl: {
+      init: async () => initSync({ module: fs.readFileSync(path.join(ROOT, 'ext/pkg/harper_ptbr_bg.wasm')) }),
+      HarperPtBr,
+    },
+    fetchImpl: async url => new Response(fs.readFileSync(path.join(ROOT, 'ext/data', path.basename(url)))),
+  });
+  const predict = async text => (await dispatchMessage({ type: 'PREDICT_NEXT', text })).word;
+  assert.equal(await predict('te'), 'tem');
+  assert.equal(await predict('fantas'), 'fantasma');
+  assert.equal(await predict('testan'), 'testando');
+  assert.equal(await predict('betaepoetina-'), 'betaepoetina-metoxipolietilenoglicol');
+  assert.equal(await predict('Eu vou '), 'para');
+  assert.equal(await predict('zzzzzzzzz'), null);
+  const longer = await predict('casa');
+  assert.ok(longer.startsWith('casa') && longer.length > 4);
+  bg.recordWord('telefone', 1);
+  assert.equal(await predict('te'), 'telefone');
+  const query = bg.frequencyIndex('aa\t255\naaa\t3\naab\t7\naac\t9\nab\t255');
+  assert.equal(query('aa', new Set()), 'aa');
+  assert.equal(query('aa', new Set(['aa'])), 'aac');
+  assert.equal(query('aa', new Set(['aa', 'aac'])), 'aab');
+  assert.equal(query('aa', new Set(['aa', 'aac', 'aab'])), 'aaa');
+  assert.equal(query('ab', new Set()), 'ab');
+});
+
+test('aceitação capitaliza só no início habilitado e conserva vizinhança, caixa e acentos', () => {
+  const { ct, doc } = loadContent();
+  const field = doc.createElement('textarea');
+  doc.body.appendChild(field);
+  field.focus();
+  ct.setState({ activeEl: field });
+  for (const [typed, result] of [
+    ['testan', 'Testando'], ['Olá. testan', 'Olá. Testando'], ['Olá\ntestan', 'Olá\nTestando'],
+    ['Estou testan', 'Estou testando'], ['TESTAN', 'TESTANDO'], ['tEstan', 'tEstando'],
+  ]) {
+    field.value = typed + '\nAssinatura';
+    field.setSelectionRange(typed.length, typed.length);
+    ct.renderPrediction(field, 'testando');
+    assert.equal(field.value, typed + '\nAssinatura');
+    assert.equal(ct.acceptPrediction(), true);
+    assert.equal(field.value, result + '\nAssinatura');
+    assert.equal(field.selectionStart, result.length);
+  }
+  ct.setState({ settings: { ...ct.getState().settings, autoPunctuation: false } });
+  field.value = 'aç';
+  field.setSelectionRange(2, 2);
+  ct.renderPrediction(field, 'açúcar');
+  assert.equal(ct.acceptPrediction(), true);
+  assert.equal(field.value, 'açúcar');
+});
+
+test('preferência de pausa migra false imposto e respeita escolhas manuais por modo', () => {
+  const { mergeSettings } = globalThis.HARPER_DEFAULTS;
+  assert.equal(mergeSettings().ai.autoAfterPause, true);
+  assert.equal(mergeSettings({ ai: { aiMode: 'custom' } }).ai.autoAfterPause, true);
+  const legacy = mergeSettings({ ai: { aiMode: 'default', autoAfterPause: false, customAutoAfterPause: false } });
+  assert.equal(legacy.ai.autoAfterPause, true);
+  assert.equal(legacy.ai.customAutoAfterPause, false);
+  for (const aiMode of ['default', 'custom']) {
+    const explicit = mergeSettings({ ai: { aiMode, autoAfterPause: false, enabled: false } });
+    assert.equal(mergeSettings(explicit).ai.autoAfterPause, false);
+    assert.equal(mergeSettings(explicit).ai.enabled, false);
+  }
+});
+
+test('pausa exige edição confiável, cancela por preferências e descarta resposta vencida', async () => {
+  const ai = { aiMode: 'default', workerUrl: 'https://example.workers.dev' };
+  const { ct, doc, chrome, sentMessages } = loadContent({ initialStorage: { harperSettings: { ai } } });
+  const ta = doc.createElement('textarea');
+  doc.body.appendChild(ta);
+  ta.focus();
+  ct.setState({ activeEl: ta });
+  let reply;
+  chrome.runtime._nextHandler = (msg, cb) => {
+    if (msg.type === 'AI_REVIEW') reply = cb;
+    else cb({ ok: true, lints: [] });
+  };
+  const edit = (text, isTrusted) => {
+    const event = { target: ta, isTrusted, inputType: 'insertText' };
+    doc.dispatchEvent({ ...event, type: 'beforeinput' });
+    ta.value = text;
+    ta.setSelectionRange(text.length, text.length);
+    doc.dispatchEvent({ ...event, type: 'input' });
+  };
+  const reviews = () => sentMessages.filter(m => m.type === 'AI_REVIEW');
+  const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
+  edit('Texto por script', false);
+  await delay(1550);
+  assert.equal(reviews().length, 0);
+  edit('Texto em espera', true);
+  await chrome.storage.local.set({ harperSettings: { ai: { ...ai, autoAfterPause: false } } });
+  await delay(1550);
+  assert.equal(reviews().length, 0);
+  await chrome.storage.local.set({ harperSettings: { ai } });
+  edit('Texto de exemplo', true);
+  await delay(400);
+  edit('Texto de exemplo alterado', true);
+  await delay(1200);
+  assert.equal(reviews().length, 0);
+  await delay(400);
+  assert.equal(reviews().length, 1);
+  edit('Outro texto', false);
+  reply({ ok: true, corrected: 'Resposta antiga' });
+  assert.equal(ct.getState().aiSuggestion, null);
+  assert.equal(ta.value, 'Outro texto');
 });

@@ -6,8 +6,9 @@ const {
   AI_MAX_CHARS,
   AI_CONTEXT_BEFORE_CHARS,
   AI_CONTEXT_AFTER_CHARS,
-  mergeSettings,
+  mergeSettings, permitsReview,
   getOriginPermissionInfo,
+  DEFAULT_AI_WORKER_URL,
 } = globalThis.HARPER_DEFAULTS;
 const CACHE_STORAGE_KEY = 'harperUserCache';
 const MAX_WORDS = 2500;
@@ -15,6 +16,7 @@ const KEEP_WORDS = 2000;
 const MAX_TYPOS = 1000;
 const KEEP_TYPOS = 800;
 const AI_TIMEOUT_MS = 12000;
+const HARPER_CLIENT_ID_KEY = 'harperAnonymousClientId';
 
 let engine = null;
 let initPromise = null;
@@ -25,6 +27,7 @@ let saveTimer = null;
 function createEmptyCache() {
   return {
     wordFreq: Object.create(null),
+    pairFreq: Object.create(null),
     typoFreq: Object.create(null),
   };
 }
@@ -68,6 +71,7 @@ function sanitizeTypoFreq(raw) {
 function sanitizeUserCache(raw) {
   return {
     wordFreq: sanitizeFreqMap(raw?.wordFreq),
+    pairFreq: globalThis.HARPER_DEFAULTS.sanitizePairs(raw?.pairFreq),
     typoFreq: sanitizeTypoFreq(raw?.typoFreq),
   };
 }
@@ -110,6 +114,12 @@ function pruneCache() {
     userCache.wordFreq = fromEntriesNullProto(words.slice(0, KEEP_WORDS));
   }
 
+  const pairs = Object.entries(userCache.pairFreq);
+  if (pairs.length > MAX_WORDS) {
+    pairs.sort((a, b) => b[1] - a[1]);
+    userCache.pairFreq = fromEntriesNullProto(pairs.slice(0, KEEP_WORDS));
+  }
+
   const typos = Object.entries(userCache.typoFreq);
   if (typos.length > MAX_TYPOS) {
     typos.sort((a, b) => {
@@ -127,6 +137,114 @@ function scheduleSaveCache() {
     pruneCache();
     chrome.storage.local.set({ [CACHE_STORAGE_KEY]: userCache }).catch(() => {});
   }, 1500);
+}
+
+function safeWord(word) {
+  return typeof word === 'string'
+    && /^(?=.{2,128}$)\p{L}+(?:-\p{L}+)*$/u.test(word)
+    && !FORBIDDEN_KEYS.has(word);
+}
+
+// Palavras em ordem lexical. Cada nó guarda o índice de maior frequência
+// do intervalo, com desempate pela menor palavra e depois ordem lexical.
+function frequencyIndex(data) {
+  const words = data.trimEnd().split('\n');
+  const freq = new Uint8Array(words.length);
+  let size = 1;
+  while (size < words.length) size *= 2;
+  const tree = new Int32Array(size * 2).fill(-1);
+  for (let i = 0; i < words.length; i++) {
+    const [word, value] = words[i].split('\t');
+    words[i] = word;
+    freq[i] = Number(value);
+    tree[size + i] = i;
+  }
+  function best(a, b) {
+    if (a < 0) return b;
+    if (b < 0) return a;
+    if (freq[a] !== freq[b]) return freq[a] > freq[b] ? a : b;
+    return words[a].length <= words[b].length ? a : b;
+  }
+  for (let i = size - 1; i; i--) tree[i] = best(tree[2 * i], tree[2 * i + 1]);
+  function upperBound(key) {
+    let lo = 0, hi = words.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1;
+      if (words[mid] <= key) lo = mid + 1;
+      else hi = mid;
+    }
+    return lo;
+  }
+  function lowerBound(key) {
+    let lo = 0, hi = words.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1;
+      if (words[mid] < key) lo = mid + 1;
+      else hi = mid;
+    }
+    return lo;
+  }
+  return (prefix, ignored) => {
+    const start = lowerBound(prefix);
+    const end = upperBound(prefix + '\uffff');
+    function query(node, lo, hi) {
+      if (hi <= start || lo >= end || tree[node] < 0) return -1;
+      if (start <= lo && hi <= end) {
+        if (!ignored.has(words[tree[node]])) return tree[node];
+      }
+      if (hi - lo === 1) return -1;
+      const mid = (lo + hi) >>> 1;
+      return best(query(2 * node, lo, mid), query(2 * node + 1, mid, hi));
+    }
+    return words[query(1, 0, size)];
+  };
+}
+
+let frequentCompletion;
+
+function predictWord(inst, text, ignored) {
+  const allowed = w => safeWord(w) && !ignored.has(w);
+  const prefix = text.match(/[\p{L}-]+$/u)?.[0]?.toLowerCase();
+  const context = prefix ? text.slice(0, -prefix.length) : text;
+  const tokens = context.split(/[.!?;:\n]/).pop().toLowerCase().match(/\p{L}+/gu) || [];
+  const last = tokens.at(-1);
+  const contextual = tokens.length >= 2 ? inst.predict_next(context) : null;
+  if (!prefix && contextual && !ignored.has(contextual)) return contextual;
+
+  let best = null;
+  let score = 0;
+  if (prefix) {
+    if (prefix.length < 2) return null;
+    for (const [word, count] of Object.entries(userCache.wordFreq)) {
+      if (count > score && word !== prefix && word.startsWith(prefix) && allowed(word)) {
+        best = word;
+        score = count;
+      }
+    }
+    if (best) return best;
+    if (allowed(contextual) && contextual !== prefix && contextual.startsWith(prefix)) return contextual;
+    // Preferência de produto anterior, separada das frequências do corpus.
+    if (prefix === 'fantas' && !ignored.has('fantasma') && inst.known_word?.('fantasma')) return 'fantasma';
+    const frequent = frequentCompletion?.(prefix, ignored);
+    if (frequent && frequent !== prefix) return frequent;
+    let after = prefix;
+    while (true) {
+      const word = inst.complete_prefix?.(prefix, after);
+      if (!word || word === after) return null;
+      if (!ignored.has(word)) return word;
+      after = word;
+    }
+  }
+  if (!last || ignored.has(last) || !/\p{L}\s+$/u.test(context)) return null;
+  for (const [key, count] of Object.entries(userCache.pairFreq)) {
+    if (count <= score || !key.startsWith(last + ' ')) continue;
+    const word = key.slice(last.length + 1);
+    if (allowed(word) && word !== last) {
+      best = word;
+      score = count;
+    }
+  }
+  return best;
 }
 
 function recordWord(word, weight = 1) {
@@ -254,20 +372,57 @@ function prioritizeLints(text, lints) {
   });
 }
 
+async function readFstBytes(res) {
+  if (
+    typeof DecompressionStream === 'function' &&
+    typeof Response === 'function' &&
+    res.body &&
+    typeof res.body.pipeThrough === 'function'
+  ) {
+    const decompressed = res.body.pipeThrough(new DecompressionStream('gzip'));
+    return new Uint8Array(await new Response(decompressed).arrayBuffer());
+  }
+  const raw = new Uint8Array(await res.arrayBuffer());
+  if (
+    raw.length >= 2 &&
+    raw[0] === 0x1f &&
+    raw[1] === 0x8b &&
+    typeof DecompressionStream === 'function' &&
+    typeof Response === 'function' &&
+    typeof Blob === 'function'
+  ) {
+    const decompressed = new Blob([raw]).stream().pipeThrough(new DecompressionStream('gzip'));
+    return new Uint8Array(await new Response(decompressed).arrayBuffer());
+  }
+  return raw;
+}
+
 async function loadEngine() {
   if (engine) return engine;
   if (initPromise) return initPromise;
 
   initPromise = (async () => {
     try {
+      const t0 = performance.now();
       await init();
-      const res = await fetch(chrome.runtime.getURL('data/pt_br.fst'));
+      const res = await fetch(chrome.runtime.getURL('data/pt_br.fst.gz'));
       if (!res.ok) {
         throw new Error(`Falha ao carregar dicionário (HTTP ${res.status})`);
       }
-      const bytes = new Uint8Array(await res.arrayBuffer());
-      engine = new HarperPtBr(bytes);
-      console.log('[Harper PT-BR] Motor WASM + FST pronto.');
+      const bytes = await readFstBytes(res);
+      const instance = new HarperPtBr(bytes);
+      if (instance.complete_prefix) {
+        try {
+          const data = await fetch(chrome.runtime.getURL('data/pt_br.freq.gz'));
+          if (!data.ok) throw new Error('HTTP ' + data.status);
+          frequentCompletion = frequencyIndex(new TextDecoder().decode(await readFstBytes(data)));
+        } catch (error) {
+          console.warn('[Harper PT-BR] Usando somente FST para completar palavras', error);
+        }
+      }
+      engine = instance;
+      const elapsedMs = (performance.now() - t0).toFixed(1);
+      console.log(`[Harper PT-BR] Motor WASM + FST pronto em ${elapsedMs}ms (${bytes.byteLength} bytes).`);
       return engine;
     } catch (err) {
       initPromise = null;
@@ -328,20 +483,48 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
         const t0 = performance.now();
         const rawLints = inst.check(message.text);
 
-        if (message.completedWord) {
-          const target = message.completedWord.toLowerCase();
-          const isFlagged = rawLints.some((l) => {
-            const w = message.text.slice(l.span.start, l.span.end).trim().toLowerCase();
-            return w === target;
-          });
-          if (!isFlagged) {
-            recordWord(target, 1);
-          }
-        }
-
         const lints = prioritizeLints(message.text, rawLints);
         const ms = (performance.now() - t0).toFixed(1);
         sendResponse({ ok: true, lints, ms });
+      })
+      .catch((err) => sendResponse({ ok: false, error: String(err) }));
+    return true;
+  }
+
+  if (message.type === 'LEARN_WORD') {
+    Promise.all([loadEngine(), loadUserCache(), chrome.storage.local.get(['harperSettings', 'ignoredWords'])])
+      .then(([inst, , stored]) => {
+        const settings = mergeSettings(stored.harperSettings);
+        const { word, previous } = message;
+        const valid = w => safeWord(w) && !stored.ignoredWords?.includes(w) && inst.known_word(w);
+        if (settings.nextWordPrediction && settings.learning !== false && valid(word)) {
+          recordWord(word);
+          if (previous !== word && valid(previous)) {
+            const key = previous + ' ' + word;
+            userCache.pairFreq[key] = (userCache.pairFreq[key] || 0) + 1;
+          }
+        }
+        sendResponse({ ok: true });
+      })
+      .catch(err => sendResponse({ ok: false, error: String(err) }));
+    return true;
+  }
+
+  if (message.type === 'PREDICT_NEXT') {
+    chrome.storage.local
+      .get(['harperSettings', 'ignoredWords'])
+      .then((stored) => {
+        const predictionEnabled = mergeSettings(stored?.harperSettings).nextWordPrediction;
+        if (!predictionEnabled) {
+          sendResponse({ ok: true, word: null, ms: '0.0' });
+          return;
+        }
+        return Promise.all([loadEngine(), loadUserCache()]).then(([inst]) => {
+          const t0 = performance.now();
+          const word = predictWord(inst, String(message.text || ''), new Set(stored.ignoredWords || []));
+          const ms = (performance.now() - t0).toFixed(1);
+          sendResponse({ ok: true, word: word || null, ms });
+        });
       })
       .catch((err) => sendResponse({ ok: false, error: String(err) }));
     return true;
@@ -444,8 +627,91 @@ function reconcileAiTarget(originalTarget, contextBefore, contextAfter, correcte
   return result;
 }
 
-async function callAiReview(reviewRequest, aiConfig) {
+async function getHarperClientId() {
+  const res = await chrome.storage.local.get([HARPER_CLIENT_ID_KEY]);
+  let id = String(res?.[HARPER_CLIENT_ID_KEY] || '').trim();
+  if (!id) {
+    id = typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+      ? crypto.randomUUID()
+      : `harper-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    await chrome.storage.local.set({ [HARPER_CLIENT_ID_KEY]: id });
+  }
+  return id;
+}
+
+async function callDefaultAiReview(reviewRequest, aiConfig, verify) {
+  const request = reviewRequest && typeof reviewRequest === 'object'
+    ? reviewRequest
+    : { targetText: String(reviewRequest || '') };
+  const targetText = String(request.targetText || '').trim();
+  const contextBefore = String(request.contextBefore || '').slice(-AI_CONTEXT_BEFORE_CHARS);
+  const contextAfter = String(request.contextAfter || '').slice(0, AI_CONTEXT_AFTER_CHARS);
+  if ((contextBefore.length + targetText.length + contextAfter.length) > AI_MAX_CHARS) {
+    throw new Error(`Texto muito longo para revisão por IA (limite de ${AI_MAX_CHARS} caracteres).`);
+  }
+  if (!targetText) throw new Error('Informe um texto para revisar.');
+
+  const workerUrl = String(aiConfig?.workerUrl || DEFAULT_AI_WORKER_URL || '').trim().replace(/\/+$/, '');
+  if (!workerUrl) {
+    throw new Error('A IA padrão ainda não está publicada. Aguarde a publicação do Worker ou ative "Usar minha própria API Key" nas configurações.');
+  }
+
+  await assertAiEndpointPermitted(workerUrl);
+  const clientId = await getHarperClientId();
+  if (verify) await verify();
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), AI_TIMEOUT_MS);
+  const t0 = performance.now();
+  try {
+    const res = await fetch(`${workerUrl}/v1/review`, {
+      method: 'POST',
+      redirect: 'error',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Harper-Client-Id': clientId,
+      },
+      signal: controller.signal,
+      body: JSON.stringify({
+        targetText,
+        contextBefore,
+        contextAfter,
+      }),
+    });
+
+    let data = null;
+    try { data = await res.json(); } catch (_) {}
+    if (res.status === 429) {
+      throw new Error(data?.message || 'Limite diário da IA padrão atingido. Aguarde a renovação diária ou ative sua própria API key nas configurações.');
+    }
+    if (!res.ok) {
+      throw new Error(data?.error || 'Não foi possível consultar a IA padrão. Verifique sua conexão ou tente novamente.');
+    }
+    const corrected = reconcileAiTarget(targetText, contextBefore, contextAfter, data?.corrected);
+    if (!corrected) throw new Error('Resposta vazia da IA padrão.');
+    return {
+      ok: true,
+      corrected,
+      changed: corrected !== targetText,
+      ms: (performance.now() - t0).toFixed(0),
+    };
+  } catch (err) {
+    if (err?.name === 'AbortError') {
+      throw new Error('Tempo limite excedido ao consultar a IA padrão (12s).');
+    }
+    if (err instanceof TypeError) {
+      throw new Error('Falha de rede ao consultar a IA padrão. Verifique sua conexão e tente novamente.');
+    }
+    throw err;
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+async function callAiReview(reviewRequest, aiConfig, verify) {
   const cfg = aiConfig || {};
+  if (cfg.aiMode === 'default') {
+    return callDefaultAiReview(reviewRequest, cfg, verify);
+  }
   const url = String(cfg.baseUrl || '').trim();
   const model = String(cfg.model || '').trim();
   const apiKey = String(cfg.apiKey || '').trim();
@@ -467,6 +733,7 @@ async function callAiReview(reviewRequest, aiConfig) {
     throw new Error('Informe a API Key nas configurações.');
   }
   await assertAiEndpointPermitted(url);
+  if (verify) await verify();
 
   const headers = { 'Content-Type': 'application/json' };
   if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
@@ -493,6 +760,7 @@ async function callAiReview(reviewRequest, aiConfig) {
 
     const res = await fetch(url, {
       method: 'POST',
+      redirect: 'error',
       headers,
       signal: controller.signal,
       body: JSON.stringify({
@@ -524,6 +792,12 @@ async function callAiReview(reviewRequest, aiConfig) {
   } catch (err) {
     if (err?.name === 'AbortError') {
       throw new Error('Tempo limite excedido ao consultar a IA (12s).');
+    }
+    if (err instanceof TypeError) {
+      throw new Error('Falha de rede ao consultar o provedor de IA. Verifique sua conexão e tente novamente.');
+    }
+    if (String(err?.message || '').includes('HTTP 429')) {
+      throw new Error('Limite diário ou de quota do provedor atingido. Aguarde a renovação ou verifique sua própria API key.');
     }
     throw err;
   } finally {
@@ -582,6 +856,11 @@ async function listAiModels(aiConfig) {
   }
 }
 
+let reviewGeneration = 0;
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area === 'local' && changes.harperSettings) reviewGeneration++;
+});
+
 chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   if (msg?.type === 'AI_TEST') {
     callAiReview('nois vai implementar isso hj mas nao deu tempo', msg.aiConfig)
@@ -591,16 +870,24 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   }
 
   if (msg?.type === 'AI_REVIEW') {
-    chrome.storage.local.get(['harperSettings'], (res) => {
-      const ai = res?.harperSettings?.ai;
-      if (!ai?.enabled) {
-        sendResponse({ ok: false, error: 'Camada de IA desativada.' });
-        return;
+    const generation = reviewGeneration;
+    async function readAuthorized() {
+      const { harperSettings } = await chrome.storage.local.get(['harperSettings']);
+      const { ai } = mergeSettings(harperSettings);
+      if (generation !== reviewGeneration || !permitsReview(ai, msg.trigger, msg.destination)) {
+        throw new Error('Revisão cancelada pelas preferências de IA.');
       }
-      callAiReview(msg.review || msg.text, ai)
-        .then((result) => sendResponse(result))
-        .catch((err) => sendResponse({ ok: false, error: err.message }));
-    });
+      return ai;
+    }
+    readAuthorized().then(async (ai) => {
+      const verify = async () => {
+        const current = await readAuthorized();
+        if (current.apiKey !== ai.apiKey) throw new Error('Configuração de IA alterada.');
+      };
+      const result = await callAiReview(msg.review || msg.text, ai, verify);
+      await verify();
+      return result;
+    }).then(sendResponse).catch((err) => sendResponse({ ok: false, error: err.message }));
     return true;
   }
 

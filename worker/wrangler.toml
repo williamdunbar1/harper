@@ -1,0 +1,22 @@
+name = "harper-ptbr-ai-worker"
+main = "src/index.js"
+compatibility_date = "2026-01-01"
+
+[vars]
+# Endpoint compatível com OpenAI Chat Completions (padrão: Groq)
+AI_BASE_URL = "https://api.groq.com/openai/v1/chat/completions"
+# Modelo padrão usado pelo Harper PT-BR
+AI_MODEL = "openai/gpt-oss-120b"
+# Limite diário de revisões por cliente/IP na IA padrão (sob demanda Alt + I)
+DAILY_LIMIT = "40"
+GLOBAL_DAILY_LIMIT = "500"
+# Opcional: restrinja origens separadas por vírgula (ex.: "chrome-extension://seu-id-aqui")
+ALLOWED_ORIGINS = ""
+
+[[durable_objects.bindings]]
+name = "QUOTA"
+class_name = "DailyQuota"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["DailyQuota"]

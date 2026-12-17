@@ -1,5 +1,6 @@
 pub mod linters;
 pub mod meta;
+pub mod predict;
 pub mod spellcheck;
 pub mod tokenizer;
 
@@ -63,6 +64,10 @@ impl Engine {
         lints.sort_by_key(|l| (l.span.start, l.span.end));
         lints
     }
+
+    pub fn predict_next(&self, text: &str) -> Option<String> {
+        predict::predict_next(text, Some(&self.dict))
+    }
 }
 
 #[wasm_bindgen]
@@ -79,19 +84,40 @@ impl HarperPtBr {
         Ok(Self { engine })
     }
 
+    pub fn complete_prefix(&self, prefix: &str, after: &str) -> Option<String> {
+        predict::complete_prefix(prefix, after, &self.engine.dict)
+    }
+
+    pub fn known_word(&self, word: &str) -> bool {
+        self.engine.dict.contains_key(word)
+    }
+
     pub fn check(&self, text: &str) -> Result<JsValue, JsValue> {
         let lints = self.engine.analyze(text);
         serde_wasm_bindgen::to_value(&lints).map_err(|e| JsValue::from_str(&e.to_string()))
+    }
+
+    pub fn predict_next(&self, text: &str) -> Option<String> {
+        self.engine.predict_next(text)
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::io::Read;
+
+    use flate2::read::GzDecoder;
+
     use super::*;
 
     fn load_real_engine() -> Engine {
-        let bytes = std::fs::read("ext/data/pt_br.fst")
-            .expect("ext/data/pt_br.fst deve existir no repositório");
+        let compressed = std::fs::read("ext/data/pt_br.fst.gz")
+            .expect("ext/data/pt_br.fst.gz deve existir no repositório");
+        let mut decoder = GzDecoder::new(&compressed[..]);
+        let mut bytes = Vec::new();
+        decoder
+            .read_to_end(&mut bytes)
+            .expect("ext/data/pt_br.fst.gz deve ser um gzip válido");
         Engine::from_fst_bytes(bytes).expect("FST válido")
     }
 
@@ -365,5 +391,111 @@ mod tests {
                 "Falso positivo em {phrase:?}: {lints:?}"
             );
         }
+    }
+
+    #[test]
+    fn real_dict_enriched_ptbr_coverage_accepts_newly_added_forms() {
+        let eng = load_real_engine();
+
+        // Conjugações verbais, plurais/femininos, diminutivos/aumentativos, pós-acordo 2009,
+        // vocabulário moderno e ênclises/mesóclises antes ausentes da FST
+        let valid_sentences = [
+            "Eu compartilhei, atualizei, agendei e cadastrei tudo ontem.",
+            "Nós agendamos, cadastramos, mantivemos e manteremos o combinado.",
+            "Se obtivéssemos o retorno, contivemos, retivemos e detivemos o erro.",
+            "Digitalizei, automatizei, otimizei, personalizei e sincronizei o painel.",
+            "Desbloqueei, reembolsei, encaminhei, finalizei, disponibilizei, providenciei e solucionei.",
+            "Eles leem e creem na ideia da assembleia, e eu abençoo e perdoo o voo.",
+            "As desenvolvedoras e programadoras são cidadãs brasileiras e alemãs.",
+            "Espere um minutinho, um pouquinho e tome um cafezinho rapidinho, amigão!",
+            "Obrigadão pelo tempão no calorão, vamos ao hortifrúti de micro-ondas.",
+            "Lembre-se de fazê-lo, ajudá-lo, enviá-lo e torná-lo mais simples.",
+            "Reunimo-nos para pô-lo em prática; dir-se-ia que far-se-á o possível.",
+            "Dar-te-ei a resposta pelo smartphone ou no podcast de streaming e delivery.",
+            "Usei o aplicativo para pagar o boleto no Pix com cibersegurança.",
+            "O influencer divulgou os podcasts e os aplicativos com hifens e hífens.",
+        ];
+
+        for sentence in valid_sentences {
+            let lints = eng.analyze(sentence);
+            assert!(
+                lints.is_empty(),
+                "Falso positivo em frase PT-BR válida {sentence:?}: {lints:?}"
+            );
+        }
+
+        // Infinitivos modernos também recebem metadado VERBO|INFINITIVO após "ter que"
+        let ter_que_modern = eng.analyze("Vou ter que compartilahr");
+        assert_eq!(ter_que_modern.len(), 1);
+        assert_eq!(ter_que_modern[0].rule, "ortografia");
+        assert_eq!(
+            ter_que_modern[0].suggestions.first().map(String::as_str),
+            Some("compartilhar")
+        );
+    }
+
+    #[test]
+    fn real_dict_enriched_preserves_precision_on_common_ptbr_misspellings_and_prediction() {
+        let eng = load_real_engine();
+
+        let spelling_errors = [
+            ("informacao", "Informação"),
+            ("excessao", "Exceção"),
+            ("adevogado", "Advogado"),
+            ("poblema", "Problema"),
+            ("fasendo", "Fazendo"),
+            ("erado", "Errado"),
+            ("erada", "Errada"),
+            ("abraco", "Abraço"),
+            ("arvore", "Árvore"),
+            ("maquina", "Máquina"),
+            ("seculo", "Século"),
+            ("musica", "Música"),
+            ("vantajem", "Vantagem"),
+            ("passajem", "Passagem"),
+            ("linguajem", "Linguagem"),
+            ("mortandela", "Mortadela"),
+            ("salchicha", "Salsicha"),
+            ("sombrancelha", "Sobrancelha"),
+            ("intender", "Entender"),
+        ];
+
+        for (input, expected) in spelling_errors {
+            let lints = eng.analyze(input);
+            assert_eq!(
+                lints.len(),
+                1,
+                "Esperava exatamente 1 erro para {input:?}, obteve: {lints:?}"
+            );
+            assert_eq!(lints[0].rule, "ortografia");
+            assert_eq!(
+                lints[0].suggestions.first().map(String::as_str),
+                Some(expected),
+                "Esperava {expected:?} no topo para {input:?}, obteve: {:?}",
+                lints[0].suggestions
+            );
+        }
+
+        // Parônimo clássico permanece detectado
+        let concerteza = eng.analyze("concerteza");
+        assert_eq!(concerteza.len(), 1);
+        assert_eq!(concerteza[0].rule, "paronimos");
+        assert_eq!(concerteza[0].suggestions, vec!["Com certeza"]);
+
+        // Ênclises sem acento obrigatório continuam sinalizadas
+        for bad_enclitic in ["faze-lo", "torna-lo"] {
+            let lints = eng.analyze(bad_enclitic);
+            assert!(
+                lints.iter().any(|l| l.rule == "ortografia"),
+                "Esperava erro ortográfico em {bad_enclitic:?}, obteve: {lints:?}"
+            );
+        }
+
+        // Preditor de próxima palavra continua íntegro com a FST enriquecida
+        assert_eq!(eng.predict_next("Bom dia, "), Some("tudo".to_string()));
+        assert_eq!(eng.predict_next("Bom dia, tudo "), Some("bem".to_string()));
+        assert_eq!(eng.predict_next("Eu vou "), Some("para".to_string()));
+        assert_eq!(eng.predict_next("O que você "), Some("acha".to_string()));
+        assert_eq!(eng.predict_next("Gostaria de "), Some("saber".to_string()));
     }
 }

@@ -249,11 +249,56 @@ const ENCLITICS: &[&str] = &[
     "lhe", "lhes", "vos",
 ];
 
+const MESOCLITIC_ENDINGS: &[&str] = &[
+    "ei", "ás", "á", "emos", "eis", "ão", "ia", "ias", "íamos", "íeis", "iam",
+];
+
 const COMMON_PREFIXES: &[&str] = &[
     "ex", "pre", "pré", "pos", "pós", "pro", "pró", "sub", "re", "co", "bi", "tri", "anti",
-    "auto", "mini", "semi", "super", "hiper", "inter", "intra", "ultra", "micro", "macro",
-    "multi", "neo", "vice",
+    "auto", "mini", "semi", "super", "hiper", "inter", "intra", "extra", "infra", "ultra",
+    "micro", "macro", "multi", "neo", "vice", "recém", "arqui", "proto", "pseudo", "supra",
+    "hipo", "pan", "circum", "soto", "grão", "grã",
 ];
+
+fn is_valid_lo_stem(stem: &str, dict: &Map<Vec<u8>>) -> bool {
+    if matches!(stem, "fá" | "fê" | "trá" | "di" | "ei") {
+        return true;
+    }
+    if let Some(base) = stem.strip_suffix('á') {
+        let inf = format!("{base}ar");
+        if dict.contains_key(inf.as_bytes()) {
+            return true;
+        }
+    } else if let Some(base) = stem.strip_suffix('ê') {
+        let inf = format!("{base}er");
+        if dict.contains_key(inf.as_bytes()) {
+            return true;
+        }
+    } else if let Some(base) = stem.strip_suffix('ô') {
+        let inf_plain = format!("{base}or");
+        let inf_accent = format!("{base}ôr");
+        if dict.contains_key(inf_plain.as_bytes()) || dict.contains_key(inf_accent.as_bytes()) {
+            return true;
+        }
+    } else if let Some(base) = stem.strip_suffix('í') {
+        let inf = format!("{base}ir");
+        if dict.contains_key(inf.as_bytes()) {
+            return true;
+        }
+    } else if let Some(base) = stem.strip_suffix('i') {
+        let inf = format!("{base}ir");
+        if dict.contains_key(inf.as_bytes()) {
+            return true;
+        }
+    }
+    if stem.ends_with("mo") {
+        let mos = format!("{stem}s");
+        if dict.contains_key(mos.as_bytes()) {
+            return true;
+        }
+    }
+    false
+}
 
 fn is_known_word(lower: &str, dict: &Map<Vec<u8>>) -> bool {
     if dict.contains_key(lower.as_bytes()) {
@@ -262,9 +307,34 @@ fn is_known_word(lower: &str, dict: &Map<Vec<u8>>) -> bool {
     if lower.contains('-') {
         let parts: Vec<&str> = lower.split('-').collect();
         if parts.len() >= 2 && !parts.iter().any(|p| p.is_empty()) {
-            if parts.len() == 2 && matches!(parts[1], "lo" | "la" | "los" | "las") {
-                let stem_inf = format!("{}r", fold_diacritics(parts[0]));
-                if dict.contains_key(parts[0].as_bytes()) || dict.contains_key(stem_inf.as_bytes()) {
+            if parts.len() == 2 {
+                if matches!(parts[1], "lo" | "la" | "los" | "las") {
+                    if is_valid_lo_stem(parts[0], dict) {
+                        return true;
+                    }
+                    // Evita aceitar formas sem acento obrigatório como "faze-lo" ou "torna-lo"
+                    return false;
+                }
+                if parts[1] == "nos" && parts[0].ends_with("mo") {
+                    let mos = format!("{}s", parts[0]);
+                    if dict.contains_key(mos.as_bytes()) {
+                        return true;
+                    }
+                }
+            }
+            // Mesóclise: ex. dir-se-ia, far-se-á, dar-te-ei, tornar-se-á, fazê-lo-ei
+            if parts.len() == 3
+                && ENCLITICS.contains(&parts[1])
+                && MESOCLITIC_ENDINGS.contains(&parts[2])
+            {
+                let stem = parts[0];
+                let valid_meso_stem = if matches!(parts[1], "lo" | "la" | "los" | "las") {
+                    is_valid_lo_stem(stem, dict)
+                } else {
+                    matches!(stem, "dir" | "far" | "trar")
+                        || (stem.ends_with('r') && dict.contains_key(stem.as_bytes()))
+                };
+                if valid_meso_stem {
                     return true;
                 }
             }
@@ -958,7 +1028,7 @@ fn requires_infinitive_after_ter_que(tokens: &[Token], index: usize) -> bool {
 fn is_infinitive(candidate: &str, dict: &Map<Vec<u8>>) -> bool {
     dict.get(candidate.to_lowercase().as_bytes())
         .is_some_and(|bits| {
-            WordMeta::from_bits_truncate(bits).contains(WordMeta::VERBO | WordMeta::INFINITIVO)
+            WordMeta::from_fst_value(bits).contains(WordMeta::VERBO | WordMeta::INFINITIVO)
         })
 }
 
@@ -1039,6 +1109,20 @@ fn common_accent_fix(lower: &str) -> Option<&'static str> {
         "serio" => Some("sério"),
         "tecnico" => Some("técnico"),
         "logico" => Some("lógico"),
+        "abraco" => Some("abraço"),
+        "arvore" => Some("árvore"),
+        "maquina" => Some("máquina"),
+        "seculo" => Some("século"),
+        "obstaculo" => Some("obstáculo"),
+        "episodio" => Some("episódio"),
+        "veiculo" => Some("veículo"),
+        "vinculo" => Some("vínculo"),
+        "capitulo" => Some("capítulo"),
+        "titulo" => Some("título"),
+        "vitima" => Some("vítima"),
+        "musica" => Some("música"),
+        "magico" => Some("mágico"),
+        "tipico" => Some("típico"),
         _ => None,
     }
 }
@@ -1229,12 +1313,29 @@ mod tests {
 
     #[test]
     fn handles_hyphenated_compounds_enclitics_and_rejects_invalid_pairs() {
-        let dict = build_dict(&["aluno", "amar", "chuva", "dar", "fazer", "guarda"]);
+        let dict = build_dict(&[
+            "aluno", "amar", "chuva", "construir", "dar", "fazer", "guarda", "lembramos",
+            "ouvir", "pôr", "tornar",
+        ]);
         assert!(is_known_word("guarda-chuva", &dict));
         assert!(is_known_word("ex-aluno", &dict));
         assert!(is_known_word("fazê-lo", &dict));
         assert!(is_known_word("amá-la", &dict));
+        assert!(is_known_word("pô-lo", &dict));
+        assert!(is_known_word("ouvi-lo", &dict));
+        assert!(is_known_word("construí-lo", &dict));
+        assert!(is_known_word("fá-lo", &dict));
+        assert!(is_known_word("lembramo-nos", &dict));
         assert!(is_known_word("dar-me", &dict));
+        assert!(is_known_word("dir-se-ia", &dict));
+        assert!(is_known_word("far-se-á", &dict));
+        assert!(is_known_word("dar-te-ei", &dict));
+        assert!(is_known_word("tornar-se-á", &dict));
+        assert!(is_known_word("fazê-lo-ei", &dict));
+        // Sem acento obrigatório deve ser rejeitado (sem falso negativo)
+        assert!(!is_known_word("faze-lo", &dict));
+        assert!(!is_known_word("ama-la", &dict));
+        assert!(!is_known_word("torna-lo", &dict));
         assert!(!is_known_word("xyz-abc", &dict));
         assert!(!is_known_word("abc-guarda", &dict));
     }

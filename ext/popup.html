@@ -4,418 +4,25 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Harper PT-BR</title>
-  <style>
-    :root {
-      --bg: #09090b;
-      --surface: #18181b;
-      --surface-2: #232326;
-      --border: #2f2f34;
-      --border-strong: #3f3f46;
-      --text: #f4f4f5;
-      --muted: #c4c4cc;
-      --subtle: #a1a1aa;
-      --green: #4ade80;
-      --green-soft: rgba(74, 222, 128, 0.14);
-      --green-border: rgba(74, 222, 128, 0.35);
-      --danger: #fda4af;
-      --danger-soft: rgba(244, 63, 94, 0.14);
-      --danger-border: rgba(244, 63, 94, 0.32);
-    }
-
-    * { box-sizing: border-box; margin: 0; padding: 0; }
-
-    body {
-      width: 300px;
-      background: var(--bg);
-      color: var(--text);
-      font: 12.5px/1.4 system-ui, -apple-system, sans-serif;
-      padding: 14px;
-    }
-
-    .header {
-      display: flex;
-      justify-content: space-between;
-      align-items: center;
-      margin-bottom: 12px;
-    }
-
-    .brand {
-      display: flex;
-      align-items: center;
-      gap: 7px;
-      font-size: 13.5px;
-      font-weight: 600;
-    }
-
-    .dot {
-      width: 7px;
-      height: 7px;
-      border-radius: 50%;
-      background: var(--green);
-      box-shadow: 0 0 8px rgba(74, 222, 128, 0.5);
-    }
-
-    .dot.off {
-      background: var(--subtle);
-      box-shadow: none;
-    }
-
-    .header-right {
-      display: flex;
-      align-items: center;
-      gap: 6px;
-    }
-
-    .badge {
-      font-size: 10.5px;
-      padding: 2px 8px;
-      border-radius: 999px;
-      font-weight: 500;
-    }
-
-    .badge.on {
-      background: var(--green-soft);
-      color: var(--green);
-      border: 1px solid var(--green-border);
-    }
-
-    .badge.off {
-      background: var(--surface-2);
-      color: var(--muted);
-      border: 1px solid var(--border);
-    }
-
-    .icon-btn {
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      width: 26px;
-      height: 26px;
-      border-radius: 8px;
-      background: var(--surface);
-      color: var(--muted);
-      border: 1px solid var(--border-strong);
-      cursor: pointer;
-      font-size: 13px;
-      transition: background 120ms ease, color 120ms ease, border-color 120ms ease;
-    }
-
-    .icon-btn:hover {
-      background: var(--surface-2);
-      color: var(--text);
-      border-color: var(--green-border);
-    }
-
-    .hero {
-      background: var(--surface);
-      border: 1px solid var(--border-strong);
-      border-radius: 12px;
-      padding: 11px;
-      margin-bottom: 12px;
-      box-shadow: 0 6px 18px rgba(0, 0, 0, 0.35);
-    }
-
-    .tabs {
-      display: grid;
-      grid-template-columns: 1fr 1fr;
-      gap: 4px;
-      background: var(--bg);
-      padding: 3px;
-      border-radius: 9px;
-      border: 1px solid var(--border);
-      margin-bottom: 10px;
-    }
-
-    .tab {
-      background: transparent;
-      color: var(--muted);
-      border: none;
-      border-radius: 6px;
-      padding: 6px 4px;
-      font: inherit;
-      font-size: 11.5px;
-      cursor: pointer;
-      transition: background 120ms ease, color 120ms ease;
-    }
-
-    .tab:hover { color: var(--text); }
-
-    .tab.active {
-      background: var(--surface-2);
-      color: var(--text);
-      font-weight: 600;
-    }
-
-    .site-name {
-      font-size: 11.5px;
-      color: var(--muted);
-      margin-bottom: 9px;
-      white-space: nowrap;
-      overflow: hidden;
-      text-overflow: ellipsis;
-    }
-
-    .site-name strong { color: var(--text); }
-
-    .btn-main {
-      width: 100%;
-      padding: 9px 12px;
-      border-radius: 9px;
-      border: 1px solid transparent;
-      font: 12.5px/1.2 system-ui, -apple-system, sans-serif;
-      font-weight: 600;
-      cursor: pointer;
-      transition: filter 120ms ease, transform 80ms ease;
-    }
-
-    .btn-main:active:not(:disabled) { transform: scale(0.99); }
-
-    .btn-main.enable {
-      background: #166534;
-      color: #dcfce7;
-      border-color: var(--green-border);
-    }
-
-    .btn-main.enable:hover { filter: brightness(1.1); }
-
-    .btn-main.disable {
-      background: var(--danger-soft);
-      color: var(--danger);
-      border-color: var(--danger-border);
-    }
-
-    .btn-main.disable:hover { filter: brightness(1.15); }
-
-    .btn-main:disabled {
-      background: var(--surface-2);
-      color: var(--subtle);
-      border-color: var(--border);
-      cursor: default;
-    }
-
-    .commands {
-      background: var(--surface);
-      border: 1px solid var(--border);
-      border-radius: 12px;
-      padding: 4px 11px;
-    }
-
-    .row {
-      display: flex;
-      justify-content: space-between;
-      align-items: center;
-      gap: 10px;
-      padding: 8px 0;
-      border-top: 1px solid var(--border);
-      font-size: 12px;
-      color: #e4e4e7;
-      cursor: pointer;
-    }
-
-    .row:first-child { border-top: none; }
-
-    .switch {
-      position: relative;
-      width: 34px;
-      height: 19px;
-      flex-shrink: 0;
-    }
-
-    .switch input {
-      opacity: 0;
-      width: 0;
-      height: 0;
-    }
-
-    .slider {
-      position: absolute;
-      inset: 0;
-      background: var(--surface-2);
-      border: 1px solid var(--border-strong);
-      border-radius: 999px;
-      transition: background 140ms ease, border-color 140ms ease;
-    }
-
-    .slider::before {
-      content: "";
-      position: absolute;
-      width: 13px;
-      height: 13px;
-      left: 2px;
-      top: 2px;
-      background: #d4d4d8;
-      border-radius: 50%;
-      transition: transform 140ms ease, background 140ms ease;
-    }
-
-    .switch input:checked + .slider {
-      background: rgba(20, 83, 45, 0.85);
-      border-color: var(--green-border);
-    }
-
-    .switch input:checked + .slider::before {
-      transform: translateX(15px);
-      background: var(--green);
-    }
-
-    .footer {
-      display: flex;
-      justify-content: space-between;
-      align-items: center;
-      margin-top: 10px;
-      font-size: 10.5px;
-      color: var(--subtle);
-    }
-
-    kbd {
-      background: var(--surface);
-      border: 1px solid var(--border-strong);
-      border-radius: 4px;
-      padding: 1px 5px;
-      font-size: 10px;
-      color: var(--muted);
-    }
-
-    body {
-      width: 320px;
-      padding: 16px;
-      font-size: 13px;
-      line-height: 1.5;
-    }
-
-    .header {
-      margin-bottom: 16px;
-    }
-
-    .brand {
-      gap: 9px;
-      font-size: 15px;
-    }
-
-    .brand h1 { font-size: inherit; font-weight: 600; }
-
-    .dot { box-shadow: none; }
-
-    .badge {
-      padding: 4px 9px;
-      font-size: 11px;
-    }
-
-    .icon-btn {
-      width: 44px;
-      height: 44px;
-      border-radius: 10px;
-    }
-
-    .icon-btn:hover { border-color: var(--border-strong); }
-
-    .hero {
-      padding: 14px;
-      margin-bottom: 14px;
-      box-shadow: none;
-    }
-
-    .tabs {
-      gap: 4px;
-      margin-bottom: 14px;
-    }
-
-    .tab {
-      min-height: 44px;
-      padding: 8px 6px;
-      font-size: 12px;
-    }
-
-    .site-name {
-      font-size: 12.5px;
-      margin-bottom: 10px;
-    }
-
-    .btn-main {
-      min-height: 44px;
-      padding: 10px 12px;
-      font-size: 13px;
-      transition: filter 120ms ease-out, transform 120ms ease-out;
-    }
-
-    .commands {
-      padding: 4px 12px;
-    }
-
-    .commands-title {
-      padding: 7px 0 2px;
-      font-size: 13px;
-      font-weight: 600;
-    }
-
-    .row {
-      min-height: 48px;
-      padding: 5px 0;
-      color: var(--text);
-      font-size: 13px;
-    }
-
-    .switch {
-      width: 48px;
-      height: 48px;
-      margin: -4px -6px -4px 0;
-    }
-
-    .switch input {
-      position: absolute;
-      inset: 0;
-      width: 100%;
-      height: 100%;
-      cursor: pointer;
-    }
-
-    .slider {
-      inset: auto;
-      left: 7px;
-      top: 14px;
-      width: 34px;
-      height: 20px;
-      pointer-events: none;
-    }
-
-    .footer {
-      margin-top: 12px;
-      font-size: 11.5px;
-    }
-
-    kbd {
-      padding: 4px 7px;
-      font-size: 11px;
-    }
-
-    button:focus-visible,
-    .switch input:focus-visible + .slider {
-      outline: 2px solid var(--green);
-      outline-offset: 3px;
-    }
-
-    @media (prefers-reduced-motion: reduce) {
-      *, *::before, *::after {
-        scroll-behavior: auto !important;
-        transition-duration: 0.01ms !important;
-        animation-duration: 0.01ms !important;
-        animation-iteration-count: 1 !important;
-      }
-    }
-  </style>
+  <link rel="stylesheet" href="popup.css" />
+  <link rel="stylesheet" href="controls.css" />
 </head>
-<body>
+<body inert>
   <div class="header">
-    <div class="brand">
-      <span id="statusDot" class="dot" aria-hidden="true"></span>
-      <h1>Harper PT-BR</h1>
-    </div>
+    <h1>Harper PT-BR</h1>
     <div class="header-right">
-      <span id="statusBadge" class="badge on" role="status" aria-live="polite">Ativo</span>
+      <span id="statusBadge" class="badge" role="status" aria-live="polite"></span>
       <button id="openOptionsBtn" class="icon-btn" type="button" title="Abrir configurações completas" aria-label="Abrir configurações completas">
-        <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-          <path d="M12 8.5a3.5 3.5 0 1 0 0 7 3.5 3.5 0 0 0 0-7Z" />
-          <path d="m19.4 15 .1.1a1.8 1.8 0 0 1-2.5 2.5l-.1-.1a1.8 1.8 0 0 0-3 .8v.2a1.8 1.8 0 0 1-3.6 0v-.2a1.8 1.8 0 0 0-3-.8l-.1.1a1.8 1.8 0 0 1-2.5-2.5l.1-.1a1.8 1.8 0 0 0-.8-3h-.2a1.8 1.8 0 0 1 0-3.6h.2a1.8 1.8 0 0 0 .8-3l-.1-.1a1.8 1.8 0 0 1 2.5-2.5l.1.1a1.8 1.8 0 0 0 3-.8v-.2a1.8 1.8 0 0 1 3.6 0v.2a1.8 1.8 0 0 0 3 .8l.1-.1a1.8 1.8 0 0 1 2.5 2.5l-.1.1a1.8 1.8 0 0 0 .8 3h.2a1.8 1.8 0 0 1 0 3.6h-.2a1.8 1.8 0 0 0-.8 3Z" />
+        <svg aria-hidden="true" width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round">
+          <path d="M8.3 3.85 8.85 1.8 11.15 1.8 11.7 3.85
+                   L13.15 4.45 14.99 3.39 16.61 5.01 15.55 6.85
+                   L16.15 8.3 18.2 8.85 18.2 11.15 16.15 11.7
+                   L15.55 13.15 16.61 14.99 14.99 16.61 13.15 15.55
+                   L11.7 16.15 11.15 18.2 8.85 18.2 8.3 16.15
+                   L6.85 15.55 5.01 16.61 3.39 14.99 4.45 13.15
+                   L3.85 11.7 1.8 11.15 1.8 8.85 3.85 8.3
+                   L4.45 6.85 3.39 5.01 5.01 3.39 6.85 4.45Z" />
+          <circle cx="10" cy="10" r="2.85" />
         </svg>
       </button>
     </div>
@@ -427,54 +34,45 @@
       <button id="modeOnly" class="tab" type="button" aria-pressed="false">Só escolhidos</button>
     </div>
     <div id="siteLabel" class="site-name" aria-live="polite">Site atual: <strong>...</strong></div>
-    <button id="toggleSiteBtn" class="btn-main disable" type="button">Carregando...</button>
+    <button id="toggleSiteBtn" class="btn-main" disabled type="button">Carregando...</button>
   </div>
 
   <div class="commands">
     <h2 class="commands-title">Preferências rápidas</h2>
-    <label class="row">
-      <span>Corrigir ao apertar espaço</span>
-      <span class="switch">
-        <input id="autoCorrectToggle" type="checkbox" checked />
-        <span class="slider"></span>
+    <label class="row ai-row" for="aiReviewMode">
+      <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M20 13a8 8 0 1 1-16 0 8 8 0 1 1 16 0M10 2h4m-2 7v4l2 1m3-7 2-2"/></svg>
+      <span>Revisão por IA <kbd>Alt+I</kbd>
+        <small id="aiModeHint">Auto envia ao provedor</small>
       </span>
+      <select id="aiReviewMode" aria-label="Revisão por IA" aria-describedby="aiModeHint">
+        <option value="auto">Auto · 1,5 s</option>
+        <option value="manual">Só Alt+I</option>
+        <option value="off">Desligada</option>
+      </select>
     </label>
-
-    <label class="row">
-      <span>Pontuação automática</span>
-      <span class="switch">
-        <input id="autoPunctuationToggle" type="checkbox" checked />
-        <span class="slider"></span>
-      </span>
-    </label>
-
-    <label class="row">
-      <span>Expandir gírias (vc, tb, fds...)</span>
-      <span class="switch">
-        <input id="expandSlangToggle" type="checkbox" checked />
-        <span class="slider"></span>
-      </span>
-    </label>
-
-    <label class="row">
-      <span>Pausar quando for inglês</span>
-      <span class="switch">
-        <input id="skipEnglishToggle" type="checkbox" checked />
-        <span class="slider"></span>
-      </span>
-    </label>
-
-    <label class="row">
-      <span>Revisão por IA (Alt + I)</span>
-      <span class="switch">
-        <input id="aiEnabledToggle" type="checkbox" />
-        <span class="slider"></span>
-      </span>
-    </label>
+    <details>
+      <summary>
+        <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 19h16M5 15 10 4h1l5 11M7 11h7m2-3 2 2 4-5"/></svg>
+        Correção e pontuação
+        <small id="correctionCount" aria-live="polite"></small>
+      </summary>
+      <label class="row">Corrigir ao apertar espaço<input id="autoCorrectToggle" type="checkbox"></label>
+      <label class="row">Pontuação automática<input id="autoPunctuationToggle" type="checkbox"></label>
+    </details>
+    <details>
+      <summary>
+        <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 6h18v12H3zM6 10h.1m3 0h.1m3 0h.1m3 0h.1m3 0h.1M8 14h8"/></svg>
+        Digitação e idioma
+        <small id="typingCount" aria-live="polite"></small>
+      </summary>
+      <label class="row">Prever a próxima palavra<input id="predictionToggle" type="checkbox"></label>
+      <label class="row">Expandir gírias<input id="expandSlangToggle" type="checkbox"></label>
+      <label class="row">Pausar em textos em inglês<input id="skipEnglishToggle" type="checkbox"></label>
+    </details>
   </div>
 
   <div class="footer">
-    <span>Pausa rápida</span>
+    <span>Pausar ou retomar</span>
     <kbd>Alt + Shift + P</kbd>
   </div>
 

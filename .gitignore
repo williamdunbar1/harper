@@ -1,2 +1,5 @@
 /target
 /*.zip
+/worker/.dev.vars*
+/worker/.wrangler/
+/.wrangler/
