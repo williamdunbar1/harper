@@ -68,6 +68,10 @@ impl Engine {
     pub fn predict_next(&self, text: &str) -> Option<String> {
         predict::predict_next(text, Some(&self.dict))
     }
+
+    pub fn autocomplete_candidates(&self, prefix: &str) -> Vec<String> {
+        predict::autocomplete_candidates(prefix, &self.dict)
+    }
 }
 
 #[wasm_bindgen]
@@ -86,6 +90,10 @@ impl HarperPtBr {
 
     pub fn complete_prefix(&self, prefix: &str, after: &str) -> Option<String> {
         predict::complete_prefix(prefix, after, &self.engine.dict)
+    }
+
+    pub fn autocomplete_candidates(&self, prefix: &str) -> Vec<String> {
+        self.engine.autocomplete_candidates(prefix)
     }
 
     pub fn known_word(&self, word: &str) -> bool {

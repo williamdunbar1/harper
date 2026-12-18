@@ -15,6 +15,25 @@ const MAX_WORDS = 2500;
 const KEEP_WORDS = 2000;
 const MAX_TYPOS = 1000;
 const KEEP_TYPOS = 800;
+const MAX_DISMISSED_COMPLETIONS = 500;
+const KEEP_DISMISSED_COMPLETIONS = 400;
+const MAX_AUTOCOMPLETE_CANDIDATES = 256;
+const MIN_FREQUENCY_FOR_DISTANCE_TWO = 32;
+const AUTOCOMPLETE_SCORE_MATCH_CLASS = 1000;
+const AUTOCOMPLETE_SCORE_PERSONAL_USE = 7000;
+const AUTOCOMPLETE_SCORE_CORPUS_FREQUENCY = 50;
+const AUTOCOMPLETE_SCORE_PERSONAL_PAIR = 4000;
+const AUTOCOMPLETE_SCORE_CONTEXT = 25;
+const AUTOCOMPLETE_SCORE_PRODUCT_PREFERENCE = 10000;
+const AUTOCOMPLETE_SCORE_DISMISSAL = 4000;
+const AUTOCOMPLETE_SCORE_DISTANCE = 2000;
+const AUTOCOMPLETE_SCORE_LENGTH_DIFFERENCE = 120;
+const COMPLETION_KEYBOARD_NEIGHBORS = Object.freeze({
+  q: 'wa', w: 'qesa', e: 'wrsd', r: 'etdf', t: 'ryfg', y: 'tugh', u: 'yihj',
+  i: 'uojk', o: 'ipkl', p: 'ol', a: 'qwsz', s: 'weadxz', d: 'ersfxc',
+  f: 'rtdgcv', g: 'tyfhvb', h: 'yugjbn', j: 'uihknm', k: 'iojlm', l: 'opk',
+  z: 'asx', x: 'sdzc', c: 'dfxv', v: 'fgcb', b: 'ghvn', n: 'hjbm', m: 'jkn',
+});
 const AI_TIMEOUT_MS = 12000;
 const HARPER_CLIENT_ID_KEY = 'harperAnonymousClientId';
 
@@ -29,6 +48,7 @@ function createEmptyCache() {
     wordFreq: Object.create(null),
     pairFreq: Object.create(null),
     typoFreq: Object.create(null),
+    completionDismissals: Object.create(null),
   };
 }
 
@@ -73,6 +93,7 @@ function sanitizeUserCache(raw) {
     wordFreq: sanitizeFreqMap(raw?.wordFreq),
     pairFreq: globalThis.HARPER_DEFAULTS.sanitizePairs(raw?.pairFreq),
     typoFreq: sanitizeTypoFreq(raw?.typoFreq),
+    completionDismissals: sanitizeFreqMap(raw?.completionDismissals),
   };
 }
 
@@ -129,6 +150,13 @@ function pruneCache() {
     });
     userCache.typoFreq = fromEntriesNullProto(typos.slice(0, KEEP_TYPOS));
   }
+
+  const dismissed = Object.entries(userCache.completionDismissals);
+  if (dismissed.length > MAX_DISMISSED_COMPLETIONS) {
+    dismissed.sort((a, b) => b[1] - a[1]);
+    userCache.completionDismissals =
+      fromEntriesNullProto(dismissed.slice(0, KEEP_DISMISSED_COMPLETIONS));
+  }
 }
 
 function scheduleSaveCache() {
@@ -150,6 +178,7 @@ function safeWord(word) {
 function frequencyIndex(data) {
   const words = data.trimEnd().split('\n');
   const freq = new Uint8Array(words.length);
+  const frequencyByWord = new Map();
   let size = 1;
   while (size < words.length) size *= 2;
   const tree = new Int32Array(size * 2).fill(-1);
@@ -157,6 +186,7 @@ function frequencyIndex(data) {
     const [word, value] = words[i].split('\t');
     words[i] = word;
     freq[i] = Number(value);
+    frequencyByWord.set(word, freq[i]);
     tree[size + i] = i;
   }
   function best(a, b) {
@@ -184,7 +214,7 @@ function frequencyIndex(data) {
     }
     return lo;
   }
-  return (prefix, ignored) => {
+  function rangeBest(prefix, ignored) {
     const start = lowerBound(prefix);
     const end = upperBound(prefix + '\uffff');
     function query(node, lo, hi) {
@@ -196,11 +226,64 @@ function frequencyIndex(data) {
       const mid = (lo + hi) >>> 1;
       return best(query(2 * node, lo, mid), query(2 * node + 1, mid, hi));
     }
-    return words[query(1, 0, size)];
+    return query(1, 0, size);
+  }
+  const query = (prefix, ignored) => {
+    const index = rangeBest(prefix, ignored);
+    return index < 0 ? undefined : words[index];
   };
+  query.top = (prefix, ignored, limit = 24) => {
+    const excluded = new Set(ignored);
+    const matches = [];
+    for (let i = 0; i < limit; i++) {
+      const index = rangeBest(prefix, excluded);
+      if (index < 0) break;
+      matches.push(words[index]);
+      excluded.add(words[index]);
+    }
+    return matches;
+  };
+  query.frequency = word => frequencyByWord.get(String(word).toLowerCase()) || 0;
+  return query;
 }
 
 let frequentCompletion;
+
+function foldCompletionWord(word) {
+  return String(word).normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+}
+
+function completionKeyboardNeighbor(a, b) {
+  return a === b || Boolean(COMPLETION_KEYBOARD_NEIGHBORS[a]?.includes(b));
+}
+
+function completionDistance(a, b, maxDistance) {
+  const left = Array.from(foldCompletionWord(a));
+  const right = Array.from(foldCompletionWord(b));
+  if (Math.abs(left.length - right.length) > maxDistance) return maxDistance + 1;
+  let prevPrev = Array.from({ length: right.length + 1 }, (_, i) => i);
+  let prev = prevPrev.slice();
+  for (let i = 1; i <= left.length; i++) {
+    const curr = [i];
+    let rowMin = i;
+    for (let j = 1; j <= right.length; j++) {
+      let cost = Math.min(
+        prev[j] + 1,
+        curr[j - 1] + 1,
+        prev[j - 1] + Number(left[i - 1] !== right[j - 1]),
+      );
+      if (i > 1 && j > 1 && left[i - 1] === right[j - 2] && left[i - 2] === right[j - 1]) {
+        cost = Math.min(cost, prevPrev[j - 2] + 1);
+      }
+      curr[j] = cost;
+      rowMin = Math.min(rowMin, cost);
+    }
+    if (rowMin > maxDistance) return maxDistance + 1;
+    prevPrev = prev;
+    prev = curr;
+  }
+  return prev[right.length];
+}
 
 function predictWord(inst, text, ignored) {
   const allowed = w => safeWord(w) && !ignored.has(w);
@@ -209,42 +292,120 @@ function predictWord(inst, text, ignored) {
   const tokens = context.split(/[.!?;:\n]/).pop().toLowerCase().match(/\p{L}+/gu) || [];
   const last = tokens.at(-1);
   const contextual = tokens.length >= 2 ? inst.predict_next(context) : null;
+  if (prefix && prefix.length < 2) return null;
+  if (!prefix && (!last || ignored.has(last) || !/\p{L}\s+$/u.test(context))) return null;
   if (!prefix && contextual && !ignored.has(contextual)) return contextual;
 
-  let best = null;
-  let score = 0;
-  if (prefix) {
-    if (prefix.length < 2) return null;
-    for (const [word, count] of Object.entries(userCache.wordFreq)) {
-      if (count > score && word !== prefix && word.startsWith(prefix) && allowed(word)) {
-        best = word;
-        score = count;
+  const normalizedPrefix = prefix ? foldCompletionWord(prefix) : '';
+  const prefixLength = Array.from(prefix || '').length;
+  if (prefixLength > 128) return null;
+  const maxDistance = prefixLength <= 3 ? 0 : prefixLength <= 5 ? 1 : 2;
+  const candidates = new Map();
+  const addCandidate = (word, source = {}) => {
+    if (candidates.size >= MAX_AUTOCOMPLETE_CANDIDATES || !allowed(word)) return;
+    const lower = String(word).toLowerCase();
+    if (prefix && lower === prefix) return;
+    if ((source.personal || source.pairCount) && inst.known_word && !inst.known_word(lower)) return;
+    const frequency = frequentCompletion?.frequency(lower) || 0;
+    const personalUse = userCache.wordFreq[lower] || 0;
+    const folded = foldCompletionWord(lower);
+    let matchClass = 0;
+    let distance = 0;
+    let lengthDifference = 0;
+
+    if (prefix) {
+      if (lower.startsWith(prefix)) {
+        matchClass = 3;
+        lengthDifference = Math.abs(Array.from(lower).length - prefixLength);
+      } else if (folded.startsWith(normalizedPrefix)) {
+        matchClass = 2;
+        lengthDifference = Math.abs(Array.from(folded).length - prefixLength);
+      } else {
+        if (prefixLength <= 3) return;
+        const first = normalizedPrefix[0];
+        const candidateFirst = folded[0];
+        if (!completionKeyboardNeighbor(first, candidateFirst)) return;
+        distance = completionDistance(prefix, lower, maxDistance);
+        if (distance === 0) {
+          matchClass = 2;
+        } else if (distance <= maxDistance) {
+          matchClass = 1;
+        } else {
+          return;
+        }
+        lengthDifference = Math.abs(Array.from(folded).length - prefixLength);
+        if (distance === 2 && frequency < MIN_FREQUENCY_FOR_DISTANCE_TWO && personalUse <= 0) return;
       }
     }
-    if (best) return best;
-    if (allowed(contextual) && contextual !== prefix && contextual.startsWith(prefix)) return contextual;
-    // Preferência de produto anterior, separada das frequências do corpus.
-    if (prefix === 'fantas' && !ignored.has('fantasma') && inst.known_word?.('fantasma')) return 'fantasma';
-    const frequent = frequentCompletion?.(prefix, ignored);
-    if (frequent && frequent !== prefix) return frequent;
-    let after = prefix;
-    while (true) {
-      const word = inst.complete_prefix?.(prefix, after);
-      if (!word || word === after) return null;
-      if (!ignored.has(word)) return word;
-      after = word;
+
+    const dismissed = userCache.completionDismissals[lower] || 0;
+    const score =
+      matchClass * AUTOCOMPLETE_SCORE_MATCH_CLASS +
+      Math.min(Math.log2(personalUse + 1), 12) * AUTOCOMPLETE_SCORE_PERSONAL_USE +
+      frequency * AUTOCOMPLETE_SCORE_CORPUS_FREQUENCY +
+      Math.min(Math.log2((source.pairCount || 0) + 1), 10) * AUTOCOMPLETE_SCORE_PERSONAL_PAIR +
+      (source.contextual ? AUTOCOMPLETE_SCORE_CONTEXT : 0) +
+      (source.productPreference ? AUTOCOMPLETE_SCORE_PRODUCT_PREFERENCE : 0) -
+      Math.max(0, dismissed - 1) * AUTOCOMPLETE_SCORE_DISMISSAL -
+      distance * AUTOCOMPLETE_SCORE_DISTANCE -
+      Math.min(lengthDifference, 64) * AUTOCOMPLETE_SCORE_LENGTH_DIFFERENCE;
+    const current = candidates.get(lower);
+    if (!current) {
+      candidates.set(lower, { word, matchClass, score, lengthDifference });
+    } else {
+      current.score = Math.max(current.score, score);
+      current.matchClass = Math.max(current.matchClass, matchClass);
+      current.lengthDifference = Math.min(current.lengthDifference, lengthDifference);
+    }
+  };
+
+  if (prefix) {
+    const personalMatches = Object.entries(userCache.wordFreq)
+      .filter(([word]) =>
+        word.startsWith(prefix) || foldCompletionWord(word).startsWith(normalizedPrefix)
+      )
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, 64);
+    for (const [word] of personalMatches) {
+      addCandidate(word, { personal: true });
+    }
+    frequentCompletion?.top(prefix, ignored, 24).forEach(word => addCandidate(word));
+    frequentCompletion?.top(normalizedPrefix, ignored, 24).forEach(word => addCandidate(word));
+    if (inst.autocomplete_candidates) {
+      inst.autocomplete_candidates(prefix).forEach(word => addCandidate(word));
+    } else if (inst.complete_prefix) {
+      let after = prefix;
+      for (let i = 0; i < 32; i++) {
+        const word = inst.complete_prefix(prefix, after);
+        if (!word || word === after) break;
+        addCandidate(word);
+        after = word;
+      }
     }
   }
-  if (!last || ignored.has(last) || !/\p{L}\s+$/u.test(context)) return null;
-  for (const [key, count] of Object.entries(userCache.pairFreq)) {
-    if (count <= score || !key.startsWith(last + ' ')) continue;
-    const word = key.slice(last.length + 1);
-    if (allowed(word) && word !== last) {
-      best = word;
-      score = count;
+
+  if (contextual) addCandidate(contextual, { contextual: true });
+  if (prefix === 'fantas' && inst.known_word?.('fantasma')) {
+    addCandidate('fantasma', { productPreference: true });
+  }
+  if (last && !ignored.has(last)) {
+    const pairs = Object.entries(userCache.pairFreq)
+      .filter(([key]) => key.startsWith(last + ' '))
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, 16);
+    for (const [key, count] of pairs) {
+      const word = key.slice(last.length + 1);
+      addCandidate(word, { pairCount: count });
     }
   }
-  return best;
+
+  return Array.from(candidates.values())
+    .sort((a, b) =>
+      b.score - a.score ||
+      b.matchClass - a.matchClass ||
+      a.lengthDifference - b.lengthDifference ||
+      a.word.localeCompare(b.word)
+    )[0]?.word || null;
 }
 
 function recordWord(word, weight = 1) {
@@ -252,6 +413,14 @@ function recordWord(word, weight = 1) {
   if (lower.length < 2 || FORBIDDEN_KEYS.has(lower)) return;
   const prev = Object.hasOwn(userCache.wordFreq, lower) ? userCache.wordFreq[lower] : 0;
   userCache.wordFreq[lower] = prev + weight;
+  scheduleSaveCache();
+}
+
+function recordCompletionDismissal(word) {
+  const lower = String(word || '').trim().toLowerCase();
+  if (lower.length < 2 || FORBIDDEN_KEYS.has(lower)) return;
+  const previous = userCache.completionDismissals[lower] || 0;
+  userCache.completionDismissals[lower] = previous + 1;
   scheduleSaveCache();
 }
 
@@ -510,6 +679,26 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     return true;
   }
 
+  if (message.type === 'PREDICTION_DISMISSED') {
+    Promise.all([loadEngine(), loadUserCache(), chrome.storage.local.get(['harperSettings', 'ignoredWords'])])
+      .then(([inst, , stored]) => {
+        const settings = mergeSettings(stored.harperSettings);
+        const word = String(message.word || '').trim().toLowerCase();
+        if (
+          settings.nextWordPrediction &&
+          settings.learning !== false &&
+          safeWord(word) &&
+          !stored.ignoredWords?.includes(word) &&
+          inst.known_word(word)
+        ) {
+          recordCompletionDismissal(word);
+        }
+        sendResponse({ ok: true });
+      })
+      .catch(err => sendResponse({ ok: false, error: String(err) }));
+    return true;
+  }
+
   if (message.type === 'PREDICT_NEXT') {
     chrome.storage.local
       .get(['harperSettings', 'ignoredWords'])
@@ -578,6 +767,46 @@ Regras obrigatórias:
 - Não reescreva frases que já estejam corretas e não deixe o texto artificial.
 - Responda APENAS com o texto final do TRECHO A REVISAR, sem o contexto antes/depois, sem aspas, sem explicações e sem markdown.
 - Preserve termos técnicos, siglas e palavras em inglês usadas no cotidiano em português (ex.: logs, bug, deploy, ticket, print, cache, link, backup, login).`;
+const AI_RESULT_CACHE_LIMIT = 64;
+const aiResultCache = new Map();
+
+function protectedReviewLiterals(text) {
+  const literals = [];
+  const addMatches = (pattern) => {
+    for (const match of String(text).matchAll(pattern)) literals.push(match[0]);
+  };
+  addMatches(/https?:\/\/[^\s<>"']+|www\.[^\s<>"']+/giu);
+  addMatches(/"[^"]*"|'[^']*'|“[^”]*”|‘[^’]*’|«[^»]*»/gu);
+  addMatches(/(?<!\w)\d+(?:[.,:/-]\d+)*(?!\w)/gu);
+  for (const match of String(text).matchAll(/\b[\p{Lu}][\p{L}'’-]*(?:\s+[\p{Lu}][\p{L}'’-]*)*/gu)) {
+    const previous = String(text).slice(0, match.index).trimEnd();
+    const sentenceStart = !previous || /[!?]\s*$/.test(previous) ||
+      (/\.\s*$/.test(previous) && !/\b(?:Dr|Dra|Sr|Sra|Prof)\.\s*$/i.test(previous));
+    if (!sentenceStart) literals.push(match[0]);
+  }
+  return literals;
+}
+
+function isSafeAiCorrection(targetText, corrected) {
+  if (!corrected || corrected.length > Math.min(2500, targetText.length * 4 + 80)) return false;
+  return protectedReviewLiterals(targetText).every((literal) => {
+    const escaped = literal.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    return new RegExp(`(?<![\\p{L}\\p{N}])${escaped}(?![\\p{L}\\p{N}])`, 'u').test(corrected);
+  });
+}
+
+async function hashReviewSegment(text) {
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
+  return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('');
+}
+
+function cacheReviewResult(key, entry) {
+  aiResultCache.delete(key);
+  aiResultCache.set(key, entry);
+  while (aiResultCache.size > AI_RESULT_CACHE_LIMIT) {
+    aiResultCache.delete(aiResultCache.keys().next().value);
+  }
+}
 
 async function assertAiEndpointPermitted(rawUrl) {
   const info = getOriginPermissionInfo(rawUrl);
@@ -639,7 +868,7 @@ async function getHarperClientId() {
   return id;
 }
 
-async function callDefaultAiReview(reviewRequest, aiConfig, verify) {
+async function callDefaultAiReview(reviewRequest, aiConfig, verify, mode = 'manual') {
   const request = reviewRequest && typeof reviewRequest === 'object'
     ? reviewRequest
     : { targetText: String(reviewRequest || '') };
@@ -659,6 +888,20 @@ async function callDefaultAiReview(reviewRequest, aiConfig, verify) {
   await assertAiEndpointPermitted(workerUrl);
   const clientId = await getHarperClientId();
   if (verify) await verify();
+  const segmentHash = await hashReviewSegment(targetText);
+  const cacheKey = `${workerUrl}|${segmentHash}`;
+  const cached = aiResultCache.get(cacheKey);
+  if (cached && cached.contextBefore === contextBefore && cached.contextAfter === contextAfter) {
+    aiResultCache.delete(cacheKey);
+    aiResultCache.set(cacheKey, cached);
+    return {
+      ok: true,
+      corrected: cached.corrected,
+      changed: cached.corrected !== targetText,
+      ms: '0',
+      cacheHit: true,
+    };
+  }
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), AI_TIMEOUT_MS);
   const t0 = performance.now();
@@ -675,6 +918,7 @@ async function callDefaultAiReview(reviewRequest, aiConfig, verify) {
         targetText,
         contextBefore,
         contextAfter,
+        mode,
       }),
     });
 
@@ -688,11 +932,16 @@ async function callDefaultAiReview(reviewRequest, aiConfig, verify) {
     }
     const corrected = reconcileAiTarget(targetText, contextBefore, contextAfter, data?.corrected);
     if (!corrected) throw new Error('Resposta vazia da IA padrão.');
+    if (!isSafeAiCorrection(targetText, corrected)) {
+      throw new Error('A IA alterou conteúdo protegido ou retornou uma resposta excessiva. Revise o texto original.');
+    }
+    cacheReviewResult(cacheKey, { contextBefore, contextAfter, corrected });
     return {
       ok: true,
       corrected,
       changed: corrected !== targetText,
       ms: (performance.now() - t0).toFixed(0),
+      cacheHit: false,
     };
   } catch (err) {
     if (err?.name === 'AbortError') {
@@ -707,10 +956,10 @@ async function callDefaultAiReview(reviewRequest, aiConfig, verify) {
   }
 }
 
-async function callAiReview(reviewRequest, aiConfig, verify) {
+async function callAiReview(reviewRequest, aiConfig, verify, mode = 'manual') {
   const cfg = aiConfig || {};
   if (cfg.aiMode === 'default') {
-    return callDefaultAiReview(reviewRequest, cfg, verify);
+    return callDefaultAiReview(reviewRequest, cfg, verify, mode);
   }
   const url = String(cfg.baseUrl || '').trim();
   const model = String(cfg.model || '').trim();
@@ -774,14 +1023,19 @@ async function callAiReview(reviewRequest, aiConfig, verify) {
     });
 
     if (!res.ok) {
-      const errText = await res.text().catch(() => '');
-      throw new Error(`HTTP ${res.status}: ${errText.slice(0, 160) || res.statusText}`);
+      if (res.status === 429) {
+        throw new Error('Limite de quota do provedor próprio atingido. Aguarde ou verifique sua conta.');
+      }
+      throw new Error(`O provedor de IA respondeu com HTTP ${res.status}. Verifique o endpoint e tente novamente.`);
     }
 
     const data = await res.json();
     const rawCorrected = String(data?.choices?.[0]?.message?.content || '').trim();
     const corrected = reconcileAiTarget(targetText, contextBefore, contextAfter, rawCorrected);
     if (!corrected) throw new Error('Resposta vazia do modelo.');
+    if (!isSafeAiCorrection(targetText, corrected)) {
+      throw new Error('A IA alterou conteúdo protegido ou retornou uma resposta excessiva. Revise o texto original.');
+    }
 
     return {
       ok: true,
@@ -884,7 +1138,8 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
         const current = await readAuthorized();
         if (current.apiKey !== ai.apiKey) throw new Error('Configuração de IA alterada.');
       };
-      const result = await callAiReview(msg.review || msg.text, ai, verify);
+      const mode = msg.trigger === 'pause' ? 'automatic' : 'manual';
+      const result = await callAiReview(msg.review || msg.text, ai, verify, mode);
       await verify();
       return result;
     }).then(sendResponse).catch((err) => sendResponse({ ok: false, error: err.message }));

@@ -1013,6 +1013,10 @@ function runAutoCorrect(el, sentText, origCaret) {
           setCaretOffset(el, newCaret);
           lastAutoFix = { el, words: fixedOriginals, fixes, time: Date.now() };
           applyAutoPunctuation(el, extractText(el), newCaret);
+          if (pendingAi?.el === el) {
+            clearTimeout(aiTimer);
+            pendingAi = null;
+          }
         }
         if (filtered.length > ordered.length) {
           scheduleCheck(el);
@@ -1951,11 +1955,21 @@ function renderPrediction(el, word) {
   ensureUI();
   const context = isSafePredictionContext(el);
   const prefix = context.match(/[\p{L}-]+$/u)?.[0] || '';
-  if (!/^\p{L}+(?:-\p{L}+)*$/u.test(word) || !word.toLowerCase().startsWith(prefix.toLowerCase()) ||
-      word.length <= prefix.length || ignoredWords.has(word.toLowerCase())) return clearPrediction();
-  if (prefix) word = matchCasing(prefix, word).slice(prefix.length);
-  predictionSuggestion = { ...predictionSnapshot(el, context), prefix, word };
-  if (!positionPrediction(el, word)) {
+  if (!/^\p{L}+(?:-\p{L}+)*$/u.test(word) ||
+      word.toLowerCase() === prefix.toLowerCase() ||
+      ignoredWords.has(word.toLowerCase())) return clearPrediction();
+  const exactPrefix = !prefix || word.toLowerCase().startsWith(prefix.toLowerCase());
+  const fullWord = prefix ? matchCasing(prefix, word) : word;
+  const suffix = exactPrefix && prefix ? fullWord.slice(prefix.length) : fullWord;
+  const display = exactPrefix || !prefix ? suffix : `→ ${fullWord}`;
+  predictionSuggestion = {
+    ...predictionSnapshot(el, context),
+    prefix,
+    word: fullWord,
+    suffix,
+    exactPrefix,
+  };
+  if (!positionPrediction(el, display)) {
     predictionSuggestion = null;
   }
 }
@@ -1974,13 +1988,12 @@ function acceptPrediction() {
     return false;
   }
 
-  const { context, prefix } = predictionSuggestion;
+  const { context, prefix, exactPrefix } = predictionSuggestion;
   const start = caret - prefix.length;
   const sentenceStart = /(?:^|[.!?\n])[\s\u200B-\u200D\uFEFF]*$/u.test(context.slice(0, start));
-  const full = prefix + word;
+  const full = exactPrefix && prefix ? prefix + predictionSuggestion.suffix : word;
   const replacement = settings.autoPunctuation && sentenceStart ? capitalizeInitial(full) : full;
-  // Uma edição nativa mantém a aceitação e a inicial na mesma operação de desfazer.
-  let capitalize = replacement !== full && prefix.length > 0;
+  let capitalize = exactPrefix && replacement !== full && prefix.length > 0;
   if (capitalize && el.isContentEditable) {
     const { segments } = getContentEditableData(el);
     if (!segments.some(seg => seg.start <= start && seg.end >= caret)) {
@@ -1989,8 +2002,12 @@ function acceptPrediction() {
       capitalize = false;
     }
   }
-  const span = { start: capitalize ? start : caret, end: caret };
-  const inserted = capitalize || !prefix ? replacement : word;
+  const span = exactPrefix
+    ? { start: capitalize ? start : caret, end: caret }
+    : { start, end: caret };
+  const inserted = exactPrefix
+    ? (capitalize || !prefix ? replacement : predictionSuggestion.suffix)
+    : replacement;
   if (!applySingleSpan(el, span, inserted)) {
     clearPrediction();
     return false;
@@ -2166,6 +2183,12 @@ document.addEventListener(
 
     if (event.key === 'Escape' && (panelOpen || pillOpen || hasPrediction)) {
       event.preventDefault();
+      if (event.isTrusted && predictionSuggestion && stillCurrent(predictionSuggestion)) {
+        chrome.runtime.sendMessage(
+          { type: 'PREDICTION_DISMISSED', word: predictionSuggestion.word.toLowerCase() },
+          () => void chrome.runtime.lastError
+        );
+      }
       if (panelOpen || pillOpen) {
         hideUI(true);
       } else {

@@ -14,7 +14,8 @@ const { handler, DailyQuota } = await import(`data:text/javascript;base64,${Buff
 const env = {
   AI_API_KEY: 'MOCK-KEY-LOCAL',
   AI_BASE_URL: 'https://api.groq.test/openai/v1/chat/completions',
-  AI_MODEL: 'llama-3.3-70b-versatile',
+  AI_MODEL: 'openai/gpt-oss-120b',
+  AI_FALLBACK_MODELS: 'llama-3.1-8b-instant',
   DAILY_LIMIT: '40',
   ALLOWED_ORIGINS: '',
 };

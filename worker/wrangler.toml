@@ -7,6 +7,8 @@ compatibility_date = "2026-01-01"
 AI_BASE_URL = "https://api.groq.com/openai/v1/chat/completions"
 # Modelo padrão usado pelo Harper PT-BR
 AI_MODEL = "openai/gpt-oss-120b"
+# Alternativa Groq tentada uma vez após 429 do modelo principal; não muda o padrão integrado
+AI_FALLBACK_MODELS = "llama-3.1-8b-instant"
 # Limite diário de revisões por cliente/IP na IA padrão (sob demanda Alt + I)
 DAILY_LIMIT = "40"
 GLOBAL_DAILY_LIMIT = "500"

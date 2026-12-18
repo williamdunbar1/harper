@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import vm from 'node:vm';
+import { webcrypto } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -523,11 +524,14 @@ function loadBackground({ fetchImpl, wasmImpl, initialStorage = {}, ...chromeOpt
   );
   code = `${readExt('ext/defaults.js')}\n${code}`;
   code += `\n;globalThis.__bg = {
-    recordWord, recordCorrection, undoCorrection, applyCasing, prioritizeLints,
+    recordWord, recordCorrection, recordCompletionDismissal, predictWord,
+    undoCorrection, applyCasing, prioritizeLints,
     loadEngine, loadUserCache, listAiModels, callAiReview, sanitizeUserCache, frequencyIndex,
     reconcileAiTarget,
+    aiResultCacheSize: () => aiResultCache.size,
     getUserCache: () => userCache,
     setUserCache: (v) => { userCache = v; },
+    setFrequentCompletion: (query) => { frequentCompletion = query; },
     resetEngineForTest: () => { engine = null; initPromise = null; }
   };`;
 
@@ -542,6 +546,8 @@ function loadBackground({ fetchImpl, wasmImpl, initialStorage = {}, ...chromeOpt
     ReadableStream,
     DecompressionStream,
     TextDecoder,
+    TextEncoder,
+    crypto: webcrypto,
     performance,
     chrome,
     fetch: fetchImpl || (async () => ({ ok: true, arrayBuffer: async () => new Uint8Array([1]).buffer })),
@@ -621,7 +627,7 @@ function loadContent({ hostname = 'chat.exemplo.com', initialStorage = {}, ...ch
     canAutoCorrectLint, runAutoCorrect, extractText,
     getContentEditableData, getCaretOffset, resolveEditableTarget, requestAiReview,
     findSentenceRange, buildAiReviewRequest,
-    scheduleCheck, renderLints, hideUI, isSafePredictionContext,
+    scheduleCheck, scheduleAiCheck, runAutoCorrect, renderLints, hideUI, isSafePredictionContext,
     schedulePrediction, renderPrediction, acceptPrediction, clearPrediction,
     getState: () => ({
       activeEl, currentLints, aiSuggestion, aiLoading, aiError, settings,
@@ -660,7 +666,7 @@ function loadOptions({ initialStorage = {}, ...chromeOpts } = {}) {
     'navShortcutsCount', 'shortcutsTable', 'newShortcutKey', 'newShortcutVal',
     'saveShortcutBtn', 'slangGrid', 'newSlangKey', 'newSlangVal', 'addSlangBtn',
     'resetSlangBtn', 'statWords', 'statTypos', 'statIgnored', 'navCacheCount',
-    'learnedTyposList', 'topWordsList', 'wipeCacheBtn', 'ignoredChipsGrid',
+    'learnedTyposList', 'topWordsList', 'dismissedCompletionsList', 'wipeCacheBtn', 'ignoredChipsGrid',
     'newIgnoredInput', 'addIgnoredBtn', 'optAiEnabled', 'optAiAutoPause',
     'optAiProvider', 'optAiModel', 'optAiKey', 'optAiBaseUrl', 'aiKeyHint',
     'navAiStatus', 'toggleAiKeyBtn', 'saveAiBtn', 'testAiBtn', 'aiTestStatus',
@@ -975,6 +981,7 @@ test('options: importação de backup descarta entradas inválidas e chaves de p
     harperUserCache: {
       wordFreq: JSON.parse('{"constructor":99,"val":0,"neg":-1,"boa":4}'),
       typoFreq: JSON.parse('{"__proto__":{"a":1},"eror":{"erro":2,"bad":"str"}}'),
+      completionDismissals: JSON.parse('{"constructor":9,"ruim":2,"zero":0}'),
     },
   };
 
@@ -990,6 +997,7 @@ test('options: importação de backup descarta entradas inválidas e chaves de p
   assert.equal(opt.getSettings().shortcuts['/ok'], 'certo');
   assert.deepEqual(toHost(opt.getIgnoredWords()), ['palavra']);
   assert.equal(opt.getUserCache().wordFreq.boa, 4);
+  assert.deepEqual(toHost(opt.getUserCache().completionDismissals), { ruim: 2 });
   assert.equal(Object.hasOwn(opt.getUserCache().wordFreq, 'constructor'), false);
   assert.equal(opt.getUserCache().typoFreq.eror.erro, 2);
   assert.equal(opt.getUserCache().typoFreq.eror.bad, undefined);
@@ -1717,8 +1725,42 @@ test('content: input com autocorreção padrão renderiza predição em textarea
   assert.equal(ct.getState().predictionEl.classList.contains('visible'), true);
 });
 
+test('content: correção offline local cancela a revisão automática pendente do mesmo ciclo', async () => {
+  const { ct, doc, chrome, sentMessages } = loadContent({
+    initialStorage: {
+      harperSettings: { mode: 'all', autoCorrect: true, ai: { enabled: true } },
+    },
+  });
+  const ta = doc.createElement('textarea');
+  ta.value = 'Eu tenho informacao hoje';
+  ta.setSelectionRange(ta.value.length, ta.value.length);
+  doc.body.appendChild(ta);
+  ta.focus();
+  ct.setState({ activeEl: ta });
+  let analyze;
+  chrome.runtime._nextHandler = (message, callback) => {
+    if (message.type === 'ANALYZE_TEXT') analyze = callback;
+    else callback({ ok: true, lints: [] });
+  };
+  ct.scheduleAiCheck(ta);
+  ct.runAutoCorrect(ta, ta.value, ta.value.length);
+  analyze({
+    ok: true,
+    ms: '1',
+    lints: [{
+      span: { start: 9, end: 19 },
+      rule: 'ortografia',
+      message: 'Acentuação',
+      suggestions: ['informação'],
+    }],
+  });
+  assert.equal(ta.value, 'Eu tenho informação hoje');
+  await new Promise((resolve) => setTimeout(resolve, 1550));
+  assert.equal(sentMessages.some((message) => message.type === 'AI_REVIEW'), false);
+});
+
 test('regressão predição: renderLints sem avisos não apaga ghost text e Escape/ArrowRight/Shift funcionam', () => {
-  const { ct, doc } = loadContent();
+  const { ct, doc, sentMessages } = loadContent();
   const ta = doc.createElement('textarea');
   doc.body.appendChild(ta);
   ta.value = 'Eu vou ';
@@ -1739,11 +1781,16 @@ test('regressão predição: renderLints sem avisos não apaga ghost text e Esca
   doc.dispatchEvent({
     type: 'keydown',
     key: 'Escape',
+    isTrusted: true,
     preventDefault() { escPrevented = true; },
   });
   assert.equal(escPrevented, true);
   assert.equal(ct.getState().predictionSuggestion, null);
   assert.equal(ct.getState().predictionEl.classList.contains('visible'), false);
+  assert.deepEqual(
+    toHost(sentMessages.filter(message => message.type === 'PREDICTION_DISMISSED')),
+    [{ type: 'PREDICTION_DISMISSED', word: 'para' }],
+  );
 
   // Shift+ArrowRight não deve aceitar; ArrowRight simples deve aceitar
   ct.renderPrediction(ta, 'para');
@@ -1765,6 +1812,18 @@ test('regressão predição: renderLints sem avisos não apaga ghost text e Esca
   });
   assert.equal(arrowPrevented, true);
   assert.equal(ta.value, 'Eu vou para');
+
+  ta.value = 'Eu vou ';
+  ta.setSelectionRange(ta.value.length, ta.value.length);
+  ct.renderPrediction(ta, 'mesmo');
+  let tabPrevented = false;
+  doc.dispatchEvent({
+    type: 'keydown',
+    key: 'Tab',
+    preventDefault() { tabPrevented = true; },
+  });
+  assert.equal(tabPrevented, true);
+  assert.equal(ta.value, 'Eu vou mesmo');
 });
 
 test('regressão predição: contenteditable com NBSP, assinatura abaixo, seleção movida e toggle ao vivo', async () => {
@@ -1942,6 +2001,83 @@ test('IA padrão: exige permissão para outro Worker e trata 429 sem enviar Auth
   assert.ok(sentHeaders['X-Harper-Client-Id']);
 });
 
+test('IA padrão: cache SHA-256 evita repetição idêntica e separa contexto e destino', async () => {
+  let requests = 0;
+  const { bg } = loadBackground({
+    fetchImpl: async (_url, options) => {
+      if (String(_url).endsWith('/v1/review')) {
+        requests++;
+        const body = JSON.parse(options.body);
+        assert.equal(body.mode, 'automatic');
+        return Response.json({
+          corrected: body.targetText === review.targetText ? 'Fale com Maria amanhã.' : body.targetText,
+        });
+      }
+      return Response.json({ corrected: 'Fale com Maria amanhã.' });
+    },
+  });
+  const config = {
+    aiMode: 'default',
+    workerUrl: 'https://harper-ptbr-ai-worker.williamjmd16.workers.dev',
+  };
+  const review = {
+    targetText: 'Fale com Maria amanha.',
+    contextBefore: 'A cliente respondeu.',
+    contextAfter: 'Obrigada.',
+  };
+  const first = await bg.callAiReview(review, config, undefined, 'automatic');
+  assert.equal(bg.aiResultCacheSize(), 1);
+  assert.equal(requests, 1);
+  const repeated = await bg.callAiReview(review, config, undefined, 'automatic');
+  assert.equal(first.cacheHit, false);
+  assert.equal(repeated.cacheHit, true);
+  assert.equal(repeated.ms, '0');
+  assert.equal(requests, 1);
+  await bg.callAiReview({ ...review, contextBefore: 'O cliente respondeu.' }, config, undefined, 'automatic');
+  assert.equal(requests, 2);
+  for (let index = 0; index < 65; index++) {
+    await bg.callAiReview({
+      targetText: `Segmento único ${index}`,
+      contextBefore: '',
+      contextAfter: '',
+    }, config, undefined, 'automatic');
+  }
+  assert.equal(bg.aiResultCacheSize(), 64);
+});
+
+test('BYOK preserva prioridade e recusa saída que altera nome protegido', async () => {
+  const { bg } = loadBackground({
+    fetchImpl: async () => Response.json({
+      choices: [{ message: { content: 'Fale com Maria amanhã.' } }],
+    }),
+  });
+  await assert.rejects(() => bg.callAiReview('Fale com Mariana amanhã.', {
+    aiMode: 'custom',
+    provider: 'groq',
+    baseUrl: 'https://api.groq.com/openai/v1/chat/completions',
+    model: 'llama-3.3-70b-versatile',
+    apiKey: 'key-is-not-in-errors',
+  }), /conteúdo protegido/);
+});
+
+test('BYOK não exibe corpo do provedor em erros de quota ou HTTP', async () => {
+  const { bg } = loadBackground({
+    fetchImpl: async () => new Response('private response containing key-never-display', { status: 429 }),
+  });
+  await assert.rejects(() => bg.callAiReview('Texto para revisar.', {
+    aiMode: 'custom',
+    provider: 'groq',
+    baseUrl: 'https://api.groq.com/openai/v1/chat/completions',
+    model: 'llama-3.3-70b-versatile',
+    apiKey: 'secret-key',
+  }), (error) => {
+    assert.match(error.message, /Limite de quota/);
+    assert.equal(error.message.includes('private response'), false);
+    assert.equal(error.message.includes('secret-key'), false);
+    return true;
+  });
+});
+
 test('IA padrão e BYOK preservam fluxo e backup nunca exporta apiKey', () => {
   const { opt, doc } = loadOptions({
     initialStorage: {
@@ -2073,8 +2209,87 @@ test('previsão pessoal persiste frequências, respeita contexto, desativação 
   assert.equal(second.storageData.harperUserCache, undefined);
 });
 
+test('autocomplete prioriza vocabulário pessoal e aprende dispensas de forma local', async () => {
+  const wasmImpl = {
+    init: async () => {},
+    HarperPtBr: class {
+      known_word(word) { return word === 'telópio'; }
+      predict_next() { return null; }
+      autocomplete_candidates() { return []; }
+    },
+  };
+  const bg = loadBackground({
+    wasmImpl,
+    fetchImpl: async () => ({
+      ok: true,
+      body: null,
+      arrayBuffer: async () => new Uint8Array([1]).buffer,
+    }),
+  });
+  await bg.dispatchMessage({ type: 'LEARN_WORD', word: 'telópio' });
+  assert.equal(bg.bg.getUserCache().wordFreq.telópio, 1);
+  const predict = async text =>
+    (await bg.dispatchMessage({ type: 'PREDICT_NEXT', text })).word;
+  assert.equal(await predict('tel'), 'telópio');
+  await bg.dispatchMessage({ type: 'PREDICTION_DISMISSED', word: 'telópio' });
+  await new Promise(resolve => setTimeout(resolve, 1650));
+  assert.equal(bg.storageData.harperUserCache.completionDismissals.telópio, 1);
+  assert.equal(bg.storageData.harperUserCache.wordFreq.telópio, 1);
+});
+
+test('autocomplete limita distância, exige frequência para distância dois e aplica dispensas repetidas', () => {
+  const { bg } = loadBackground();
+  const engine = {
+    known_word: () => true,
+    predict_next: () => null,
+    autocomplete_candidates: () => ['casa', 'abcdefg'],
+  };
+  bg.setUserCache({ wordFreq: {}, pairFreq: {}, typoFreq: {}, completionDismissals: {} });
+  assert.equal(bg.predictWord(engine, 'caz', new Set()), null, 'prefixos curtos não devem tolerar typo');
+  assert.equal(bg.predictWord(engine, 'abxxefg', new Set()), null, 'distância dois requer frequência');
+  bg.setUserCache({
+    wordFreq: { abcdefg: 5 },
+    pairFreq: {},
+    typoFreq: {},
+    completionDismissals: {},
+  });
+  assert.equal(bg.predictWord(engine, 'abxxefg', new Set()), 'abcdefg');
+});
+
+test('autocomplete respeita limites 3/4-5/6+ e limiar de frequência de distância dois', () => {
+  const { bg } = loadBackground();
+  const engineFor = words => ({
+    known_word: () => true,
+    predict_next: () => null,
+    autocomplete_candidates: () => words,
+  });
+
+  assert.equal(bg.predictWord(engineFor(['casa']), 'csa', new Set()), null);
+  assert.equal(bg.predictWord(engineFor(['caso']), 'casa', new Set()), 'caso');
+  assert.equal(bg.predictWord(engineFor(['casa']), 'caxx', new Set()), null);
+  assert.equal(bg.predictWord(engineFor(['casas']), 'casaz', new Set()), 'casas');
+  assert.equal(bg.predictWord(engineFor(['casas']), 'caxxs', new Set()), null);
+
+  bg.setFrequentCompletion(bg.frequencyIndex('abcdefg\t31'));
+  assert.equal(bg.predictWord(engineFor(['abcdefg']), 'abxxefg', new Set()), null);
+  bg.setFrequentCompletion(bg.frequencyIndex('abcdefg\t32'));
+  assert.equal(bg.predictWord(engineFor(['abcdefg']), 'abxxefg', new Set()), 'abcdefg');
+  assert.equal(bg.predictWord(engineFor(['abcdefg']), 'abxxxfg', new Set()), null);
+});
+
+test('autocomplete mantém frequência acima do bônus contextual', () => {
+  const { bg } = loadBackground();
+  bg.setFrequentCompletion(bg.frequencyIndex('prefa\t1\nprefb\t255'));
+  const engine = {
+    known_word: () => true,
+    predict_next: () => 'prefa',
+    autocomplete_candidates: () => ['prefb'],
+  };
+  assert.equal(bg.predictWord(engine, 'eu gosto pref', new Set()), 'prefb');
+});
+
 test('prefixo só insere o sufixo e a seleção invalida respostas e aceitações antigas', async () => {
-  const { ct, doc, chrome } = loadContent();
+  const { ct, doc, chrome, sentMessages } = loadContent();
   const ta = doc.createElement('textarea');
   doc.body.appendChild(ta);
   ta.focus();
@@ -2092,6 +2307,16 @@ test('prefixo só insere o sufixo e a seleção invalida respostas e aceitaçõe
     assert.equal(ct.acceptPrediction(), true);
     assert.equal(ta.value, text + suffix);
   }
+  put('Eu ciosa');
+  ct.renderPrediction(ta, 'coisa');
+  assert.equal(ct.getState().predictionEl.textContent, '→ coisa');
+  assert.equal(ct.acceptPrediction(), true);
+  assert.equal(ta.value, 'Eu coisa');
+  assert.equal(sentMessages.some(message => message.type === 'LEARN_WORD'), false);
+  put('Obrgado');
+  ct.renderPrediction(ta, 'obrigado');
+  assert.equal(ct.acceptPrediction(), true);
+  assert.equal(ta.value, 'Obrigado');
   const lines = 'eu vou para \neu preciso de ';
   put(lines);
   ct.renderPrediction(ta, 'ajuda');
@@ -2143,11 +2368,34 @@ test('dados distribuídos completam prefixos curtos, válidos e longos com cache
   });
   const predict = async text => (await dispatchMessage({ type: 'PREDICT_NEXT', text })).word;
   assert.equal(await predict('te'), 'tem');
+  bg.setUserCache({
+    ...bg.getUserCache(),
+    completionDismissals: { tem: 3 },
+  });
+  assert.notEqual(await predict('te'), 'tem', 'dispensas repetidas devem reduzir prioridade');
+  bg.setUserCache({ wordFreq: {}, pairFreq: {}, typoFreq: {}, completionDismissals: {} });
   assert.equal(await predict('fantas'), 'fantasma');
   assert.equal(await predict('testan'), 'testando');
   assert.equal(await predict('betaepoetina-'), 'betaepoetina-metoxipolietilenoglicol');
   assert.equal(await predict('Eu vou '), 'para');
   assert.equal(await predict('zzzzzzzzz'), null);
+  for (const [typed, expected] of [
+    ['ciosa', 'coisa'],
+    ['obrgado', 'obrigado'],
+    ['trablho', 'trabalho'],
+    ['informacao', 'informação'],
+  ]) {
+    assert.equal(await predict(typed), expected);
+  }
+  for (const prefix of ['trab', 'casa', 'obrig']) {
+    const word = await predict(prefix);
+    assert.ok(word.startsWith(prefix), `${prefix} deve preservar o prefixo exato`);
+  }
+  assert.equal(await predict('trab'), 'trabalho');
+  assert.equal(await predict('casa'), 'casas');
+  assert.equal(await predict('obrig'), 'obrigado');
+  assert.equal(await predict('xzzzzzz'), null);
+  assert.equal(await predict('csa'), null, 'três letras não devem usar distância de edição');
   const longer = await predict('casa');
   assert.ok(longer.startsWith('casa') && longer.length > 4);
   bg.recordWord('telefone', 1);

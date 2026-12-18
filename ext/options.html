@@ -837,7 +837,7 @@
         <div class="brand-left">
           <span>Harper PT-BR</span>
         </div>
-        <span class="version">v1.1.2</span>
+        <span class="version">v1.1.3</span>
       </div>
       <nav class="nav" aria-label="Seções de configurações">
         <span class="nav-indicator" aria-hidden="true"></span>
@@ -1064,8 +1064,13 @@
 
           <div class="card">
             <h2 class="card-title">Palavras mais digitadas</h2>
-            <div class="card-sub">Palavras que recebem prioridade máxima no ranqueamento.</div>
+            <div class="card-sub">Palavras mais usadas recebem peso pessoal forte no ranqueamento.</div>
             <div id="topWordsList" class="list-table"></div>
+          </div>
+          <div class="card">
+            <h2 class="card-title">Sugestões dispensadas</h2>
+            <div class="card-sub">Sugestões dispensadas com Escape recebem menos prioridade. Remova itens para limpar esse feedback.</div>
+            <div id="dismissedCompletionsList" class="list-table"></div>
           </div>
         </div>
 
