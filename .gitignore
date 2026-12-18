@@ -3,3 +3,4 @@
 /worker/.dev.vars*
 /worker/.wrangler/
 /.wrangler/
+/artifacts/

@@ -53,6 +53,7 @@ function sanitizeIgnoredWords(raw) {
 function sanitizeImportedCache(raw) {
   const wordFreq = Object.create(null);
   const typoFreq = Object.create(null);
+  const completionDismissals = Object.create(null);
 
   if (raw?.wordFreq && typeof raw.wordFreq === 'object' && !Array.isArray(raw.wordFreq)) {
     for (const k of Object.keys(raw.wordFreq)) {
@@ -85,12 +86,29 @@ function sanitizeImportedCache(raw) {
     }
   }
 
-  return { wordFreq, typoFreq, pairFreq: globalThis.HARPER_DEFAULTS.sanitizePairs(raw?.pairFreq) };
+  if (raw?.completionDismissals && typeof raw.completionDismissals === 'object' &&
+      !Array.isArray(raw.completionDismissals)) {
+    for (const key of Object.keys(raw.completionDismissals)) {
+      const clean = key.trim().toLowerCase();
+      const value = raw.completionDismissals[key];
+      if (clean.length >= 2 && !FORBIDDEN_KEYS.has(clean) &&
+          typeof value === 'number' && Number.isFinite(value) && value > 0) {
+        completionDismissals[clean] = value;
+      }
+    }
+  }
+
+  return {
+    wordFreq,
+    typoFreq,
+    pairFreq: globalThis.HARPER_DEFAULTS.sanitizePairs(raw?.pairFreq),
+    completionDismissals,
+  };
 }
 
 let settings = mergeSettings();
 let ignoredWords = [];
-let userCache = { wordFreq: {}, typoFreq: {} };
+let userCache = { wordFreq: {}, typoFreq: {}, pairFreq: {}, completionDismissals: {} };
 let toastTimer = null;
 let testTimer = null;
 let aiFormDirty = false;
@@ -299,11 +317,14 @@ function renderAll() {
     }
   }
   typoPairs.sort((a, b) => b.count - a.count);
+  const dismissedEntries = Object.entries(userCache.completionDismissals || {})
+    .sort((a, b) => b[1] - a[1]);
 
   document.getElementById('statWords').textContent = wordEntries.length;
   document.getElementById('statTypos').textContent = typoPairs.length;
   document.getElementById('statIgnored').textContent = ignoredWords.length;
-  document.getElementById('navCacheCount').textContent = typoPairs.length + ignoredWords.length;
+  document.getElementById('navCacheCount').textContent =
+    typoPairs.length + dismissedEntries.length + ignoredWords.length;
 
   const typosList = document.getElementById('learnedTyposList');
   typosList.textContent = '';
@@ -395,6 +416,45 @@ function renderAll() {
 
       row.append(main, rm);
       topWordsList.appendChild(row);
+    }
+  }
+
+  const dismissedList = document.getElementById('dismissedCompletionsList');
+  dismissedList.textContent = '';
+  if (dismissedEntries.length === 0) {
+    const empty = document.createElement('div');
+    empty.className = 'empty';
+    empty.textContent = 'Nenhuma sugestão dispensada.';
+    dismissedList.appendChild(empty);
+  } else {
+    for (const [word, count] of dismissedEntries.slice(0, 50)) {
+      const row = document.createElement('div');
+      row.className = 'list-row';
+      const main = document.createElement('div');
+      main.className = 'list-row-main';
+      const wordEl = document.createElement('span');
+      wordEl.textContent = word;
+      const countEl = document.createElement('span');
+      countEl.className = 'tag';
+      countEl.textContent = `${count}×`;
+      main.append(wordEl, countEl);
+
+      const remove = document.createElement('button');
+      remove.className = 'btn';
+      remove.type = 'button';
+      remove.style.padding = '2px 8px';
+      remove.style.fontSize = '11px';
+      remove.textContent = '×';
+      remove.title = 'Limpar feedback desta sugestão';
+      remove.setAttribute('aria-label', `Limpar feedback de ${word}`);
+      remove.addEventListener('click', () => {
+        delete userCache.completionDismissals[word];
+        saveCache('Feedback removido');
+        renderAll();
+      });
+
+      row.append(main, remove);
+      dismissedList.appendChild(row);
     }
   }
 
@@ -555,7 +615,7 @@ document.getElementById('resetSlangBtn')?.addEventListener('click', () => {
 document.getElementById('wipeCacheBtn')?.addEventListener('click', () => {
   if (!confirm('Zerar todo o vocabulário e as correções aprendidas?')) return;
   chrome.runtime.sendMessage({ type: 'CLEAR_USER_CACHE' }, () => {
-    userCache = { wordFreq: {}, typoFreq: {} };
+    userCache = { wordFreq: {}, typoFreq: {}, pairFreq: {}, completionDismissals: {} };
     showToast('Cache zerado');
     renderAll();
   });
@@ -926,7 +986,8 @@ chrome.storage.onChanged.addListener((changes, area) => {
     ignoredWords = changes.ignoredWords.newValue;
   }
   if (changes.harperUserCache) {
-    userCache = changes.harperUserCache.newValue || { wordFreq: {}, typoFreq: {} };
+    userCache = changes.harperUserCache.newValue ||
+      { wordFreq: {}, typoFreq: {}, pairFreq: {}, completionDismissals: {} };
   }
   renderAll();
 });

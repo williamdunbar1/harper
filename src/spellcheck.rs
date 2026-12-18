@@ -73,20 +73,29 @@ impl Utf8StreamDecoder {
 }
 
 #[derive(Clone, Debug)]
-struct FoldState {
+pub(crate) struct FoldState {
     pos: usize,
     utf8: Utf8StreamDecoder,
 }
 
 /// Autômato FST que compara palavras ignorando diacríticos (acentos, til, cedilha).
-struct Utf8DiacriticFoldAutomaton {
+pub(crate) struct Utf8DiacriticFoldAutomaton {
     folded_query: Vec<char>,
+    prefix: bool,
 }
 
 impl Utf8DiacriticFoldAutomaton {
     fn new(folded_query: &str) -> Self {
         Self {
             folded_query: folded_query.chars().collect(),
+            prefix: false,
+        }
+    }
+
+    pub(crate) fn new_prefix(folded_query: &str) -> Self {
+        Self {
+            folded_query: folded_query.chars().collect(),
+            prefix: true,
         }
     }
 }
@@ -106,11 +115,14 @@ impl Automaton for Utf8DiacriticFoldAutomaton {
     }
 
     fn can_match(&self, state: &Self::State) -> bool {
-        !state.utf8.invalid && state.pos <= self.folded_query.len()
+        !state.utf8.invalid && (self.prefix || state.pos <= self.folded_query.len())
     }
 
     fn accept(&self, state: &Self::State, byte: u8) -> Self::State {
         if state.utf8.invalid {
+            return state.clone();
+        }
+        if self.prefix && state.pos == self.folded_query.len() {
             return state.clone();
         }
         let mut next = state.clone();
@@ -126,7 +138,7 @@ impl Automaton for Utf8DiacriticFoldAutomaton {
 }
 
 #[derive(Clone, Debug)]
-struct DamerauState {
+pub(crate) struct DamerauState {
     prev_prev_row: Vec<usize>,
     prev_row: Vec<usize>,
     prev_char: Option<char>,
@@ -134,13 +146,13 @@ struct DamerauState {
 }
 
 /// Autômato Damerau-Levenshtein (OSA) sobre caracteres UTF-8 normalizados sem diacríticos.
-struct Utf8DamerauLevenshtein {
+pub(crate) struct Utf8DamerauLevenshtein {
     folded_query: Vec<char>,
     max_dist: usize,
 }
 
 impl Utf8DamerauLevenshtein {
-    fn new(folded_query: &str, max_dist: usize) -> Self {
+    pub(crate) fn new(folded_query: &str, max_dist: usize) -> Self {
         Self {
             folded_query: folded_query.chars().collect(),
             max_dist,

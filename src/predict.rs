@@ -1,4 +1,5 @@
-use fst::Map;
+use crate::spellcheck::{fold_char as spellcheck_fold_char, Utf8DamerauLevenshtein};
+use fst::{IntoStreamer, Map, Streamer};
 
 // Compact PT-BR n-gram data embedded in the extension.
 // Prefix keys are stored lowercase and diacritic-folded so inputs with or
@@ -304,16 +305,7 @@ const BIGRAMS: &[(&str, &str, u32)] = &[
 ];
 
 fn fold_char(ch: char) -> char {
-    match ch {
-        'á' | 'à' | 'â' | 'ã' | 'ä' => 'a',
-        'é' | 'è' | 'ê' | 'ë' => 'e',
-        'í' | 'ì' | 'î' | 'ï' => 'i',
-        'ó' | 'ò' | 'ô' | 'õ' | 'ö' => 'o',
-        'ú' | 'ù' | 'û' | 'ü' => 'u',
-        'ç' => 'c',
-        'ñ' => 'n',
-        other => other,
-    }
+    spellcheck_fold_char(ch)
 }
 
 fn fold_word(word: &str) -> String {
@@ -399,7 +391,6 @@ fn rank_matches<'a>(
 // A busca estrita salta a própria palavra, mesmo quando também é um prefixo.
 // O FST posiciona o iterador diretamente no sucessor, sem percorrer a faixa.
 pub fn complete_prefix(prefix: &str, after: &str, dict: &Map<Vec<u8>>) -> Option<String> {
-    use fst::{IntoStreamer, Streamer};
     if prefix.chars().count() < 2 || !after.starts_with(prefix) {
         return None;
     }
@@ -408,6 +399,150 @@ pub fn complete_prefix(prefix: &str, after: &str, dict: &Map<Vec<u8>>) -> Option
     key.starts_with(prefix.as_bytes())
         .then(|| std::str::from_utf8(key).ok().map(str::to_owned))
         .flatten()
+}
+
+const EXACT_PREFIX_CANDIDATES: usize = 24;
+const FOLDED_PREFIX_CANDIDATES: usize = 24;
+const FUZZY_SAME_FIRST_CANDIDATES: usize = 32;
+const FUZZY_NEIGHBOR_FIRST_CANDIDATES: usize = 16;
+const MAX_FUZZY_VISITS: usize = 2048;
+
+fn keyboard_neighbors(ch: char) -> &'static str {
+    match ch {
+        'q' => "wa",
+        'w' => "qesa",
+        'e' => "wrsd",
+        'r' => "etdf",
+        't' => "ryfg",
+        'y' => "tugh",
+        'u' => "yihj",
+        'i' => "uojk",
+        'o' => "ipkl",
+        'p' => "ol",
+        'a' => "qwsz",
+        's' => "weadxz",
+        'd' => "ersfxc",
+        'f' => "rtdgcv",
+        'g' => "tyfhvb",
+        'h' => "yugjbn",
+        'j' => "uihknm",
+        'k' => "iojlm",
+        'l' => "opk",
+        'z' => "asx",
+        'x' => "sdzc",
+        'c' => "dfxv",
+        'v' => "fgcb",
+        'b' => "ghvn",
+        'n' => "hjbm",
+        'm' => "jkn",
+        _ => "",
+    }
+}
+
+fn first_char_pair(query: &str, candidate: &str) -> Option<(char, char)> {
+    Some((
+        query.chars().next().map(fold_char)?,
+        candidate.chars().next().map(fold_char)?,
+    ))
+}
+
+fn exact_prefix_candidates(prefix: &str, dict: &Map<Vec<u8>>) -> Vec<String> {
+    let mut candidates = Vec::new();
+    let mut stream = dict.range().ge(prefix).into_stream();
+    while let Some((key, _)) = stream.next() {
+        let Ok(word) = std::str::from_utf8(key) else {
+            continue;
+        };
+        if !word.starts_with(prefix) {
+            break;
+        }
+        if word != prefix {
+            candidates.push(word.to_owned());
+            if candidates.len() == EXACT_PREFIX_CANDIDATES {
+                break;
+            }
+        }
+    }
+    candidates
+}
+
+fn folded_prefix_candidates(prefix: &str, dict: &Map<Vec<u8>>) -> Vec<String> {
+    let automaton = super::spellcheck::Utf8DiacriticFoldAutomaton::new_prefix(prefix);
+    let mut candidates = Vec::new();
+    let mut stream = dict.search(automaton).into_stream();
+    while let Some((key, _)) = stream.next() {
+        if let Ok(word) = std::str::from_utf8(key) {
+            if word != prefix {
+                candidates.push(word.to_owned());
+                if candidates.len() == FOLDED_PREFIX_CANDIDATES {
+                    break;
+                }
+            }
+        }
+    }
+    candidates
+}
+
+fn fuzzy_candidates(prefix: &str, max_dist: usize, dict: &Map<Vec<u8>>) -> Vec<String> {
+    if max_dist == 0 {
+        return Vec::new();
+    }
+    let automaton = Utf8DamerauLevenshtein::new(prefix, max_dist);
+    let mut same_first = Vec::new();
+    let mut neighbor_first = Vec::new();
+    let mut visited = 0;
+    let mut stream = dict.search(automaton).into_stream();
+    while let Some((key, _)) = stream.next() {
+        visited += 1;
+        if visited > MAX_FUZZY_VISITS {
+            break;
+        }
+        if let Ok(word) = std::str::from_utf8(key) {
+            if word == prefix || word.contains('-') {
+                continue;
+            }
+            if let Some((query_first, candidate_first)) = first_char_pair(prefix, word) {
+                if query_first == candidate_first {
+                    if same_first.len() < FUZZY_SAME_FIRST_CANDIDATES {
+                        same_first.push(word.to_owned());
+                    }
+                } else if keyboard_neighbors(query_first).contains(candidate_first)
+                    && neighbor_first.len() < FUZZY_NEIGHBOR_FIRST_CANDIDATES
+                {
+                    neighbor_first.push(word.to_owned());
+                }
+            }
+        }
+        if same_first.len() == FUZZY_SAME_FIRST_CANDIDATES
+            && neighbor_first.len() == FUZZY_NEIGHBOR_FIRST_CANDIDATES
+        {
+            break;
+        }
+    }
+    same_first.extend(neighbor_first);
+    same_first
+}
+
+pub fn autocomplete_candidates(prefix: &str, dict: &Map<Vec<u8>>) -> Vec<String> {
+    let normalized = fold_word(&prefix.to_lowercase());
+    let chars = normalized.chars().count();
+    if !(2..=128).contains(&chars) {
+        return Vec::new();
+    }
+
+    let max_dist = if chars <= 3 {
+        0
+    } else if chars <= 5 {
+        1
+    } else {
+        2
+    };
+    let mut candidates = exact_prefix_candidates(&prefix.to_lowercase(), dict);
+    candidates.extend(folded_prefix_candidates(&normalized, dict));
+    candidates.extend(fuzzy_candidates(&normalized, max_dist, dict));
+    candidates.sort();
+    candidates.dedup();
+    candidates
 }
 
 pub fn predict_next(text: &str, dict: Option<&Map<Vec<u8>>>) -> Option<String> {
@@ -480,6 +615,36 @@ mod tests {
             complete_prefix("ab", "ab", &map).as_deref(),
             Some("abcdefghijklmnop")
         );
+    }
+
+    #[test]
+    fn autocomplete_candidates_use_prefix_accents_and_bounded_damerau_search() {
+        let dict = load_real_dict();
+        for (typed, expected) in [
+            ("ciosa", "coisa"),
+            ("obrgado", "obrigado"),
+            ("trablho", "trabalho"),
+            ("informacao", "informação"),
+        ] {
+            assert!(
+                autocomplete_candidates(typed, &dict).iter().any(|word| word == expected),
+                "Esperava {expected:?} entre as sugestões para {typed:?}"
+            );
+        }
+
+        for prefix in ["trab", "casa", "obrig"] {
+            assert!(
+                autocomplete_candidates(prefix, &dict)
+                    .iter()
+                    .any(|word| word.starts_with(prefix)),
+                "Prefixo {prefix:?} deve produzir completações exatas"
+            );
+        }
+
+        assert!(autocomplete_candidates("vasa", &dict).iter().any(|word| word == "casa"));
+        assert!(!autocomplete_candidates("pasa", &dict).iter().any(|word| word == "casa"));
+        assert!(autocomplete_candidates("xzzzzzz", &dict).is_empty());
+        assert!(autocomplete_candidates("c", &dict).is_empty());
     }
 
     #[test]
